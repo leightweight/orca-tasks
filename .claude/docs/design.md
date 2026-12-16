@@ -25,6 +25,7 @@ People work with tasks in Orca or the browser, and agents work with them through
 
 - Use maintained open source dependencies instead of writing our own, so the project has less code to maintain.
 - Every read and write is scoped to the caller's project memberships.
+  A [share link](#sharing) is the one exception, and reaches only the issue it was made for.
 - Never store a password, an API key, or a recovery code in plain text, and never log one.
 - Implement only the parts of the Jira API that Orca and the CLI call.
 - Keep all state in Postgres and the attachment directory, so a restart loses nothing.
@@ -79,6 +80,7 @@ People are chosen, and actions are recorded.
 - Wherever someone picks a person, the choice is a user: an issue's assignee, Orca's assignee picker, user search, and project members.
   Agents never appear there, and the API refuses to assign one.
 - Wherever something records who acted, it may be a user or an agent: an issue's reporter, a comment's author, an attachment's uploader, and history entries.
+  A comment's author and a history entry's actor may also be a guest using a share link.
 - An agent acts for its owner.
   Assigning to `-1`, Jira's automatic assignee, assigns the caller's user, so an agent assigns its owner.
   Wherever a permission depends on who did something, such as deleting an issue or an attachment, the owner and their agents count as one, and an agent has its owner's role.
@@ -87,6 +89,7 @@ People are chosen, and actions are recorded.
 
 A membership is a row joining a principal to a project, and it is how tasks refer to people.
 An issue's reporter and assignee, a comment's author, an attachment's uploader, and a history entry's actor all reference a membership, not a principal.
+A comment or history entry from a guest references the share instead of a membership.
 A composite foreign key on the project ID makes it impossible for an issue to reference a membership in another project.
 
 Removing a member soft-deletes the membership.
@@ -192,6 +195,7 @@ A description embeds an attachment with Markdown such as `![diagram](https://tas
 - A principal sees another principal, in user searches and on issues, only when they share a project.
   An issue can still show a reporter or comment author whose membership has since been removed.
 - A new assignee must be a user with an active membership in the issue's project.
+- A guest with a share link sees one issue, as [Sharing](#sharing) describes, and nothing else.
 - An API key can be limited further, as described in [API keys](#api-keys).
 - Site administrators manage users and see per-user counts.
   They read task contents only through their own memberships, like anyone else.
@@ -199,6 +203,63 @@ A description embeds an attachment with Markdown such as `![diagram](https://tas
 - A disabled user can't sign in, and neither the user's API keys nor their agents' keys work.
   Their tasks, comments, and attachments stay, attributed to them.
   Principals are disabled, never deleted, so attribution survives.
+
+## Sharing
+
+A member can share an issue with someone outside the project through a share link.
+Whoever has the link can read the issue and comment on it, under the name given when the link was made, from any number of devices.
+The link stays valid until it expires or someone revokes it.
+
+A share belongs to one issue and has a name, such as `Tyler`, the membership of the user who created it, an optional expiry, and when it was last used.
+The name is only a label.
+Two shares with the same name, on the same issue or on different ones, are unrelated, and nothing groups them as one person.
+The web interface shows a guest as their name followed by `(Guest)`, as in `Tyler (Guest)`.
+
+### Making and managing shares
+
+A Share button on the task's page opens a dialog that lists the issue's active shares, with each one's name, creator, expiry, and last use.
+Any member can see the list.
+The share's creator and the project's administrators can copy a share's link, replace it, and revoke it.
+A new share needs a name and an expiry, which is a date or never.
+The expiry is fixed once the share exists.
+Only users create shares, from the web interface, so agents and the API can't.
+
+Revoking a share marks it revoked instead of deleting it, so its comments keep the guest's name.
+A share stays valid when its creator leaves the project or is disabled, so a project administrator revokes it if it shouldn't.
+Deleting the issue or its project deletes its shares.
+
+### Links
+
+A link is `{base}/s/{id}/{token}`, where the token is an HMAC-SHA256 of the share's ID and generation.
+The HMAC key comes from `ORCA_TASKS_SECRET_KEY` through HKDF, so share links and TOTP encryption use separate keys.
+The database stores no token, which lets the dialog show a share's link again at any time without storing a secret.
+Replacing a link increments the generation, so the old link stops working and the share keeps its name and comments.
+Tokens are 256 bits, so guessing one isn't worth limiting, as with reset links.
+
+Opening a link sets an `HttpOnly`, `SameSite=Lax` cookie holding the token for that share, then redirects to `/shared/{id}`.
+The token then leaves the address bar and the browser's history, and the Referer header sent to sites the issue links to can't carry it.
+Each device that opens the link gets its own cookie.
+Guest pages also send `Referrer-Policy: no-referrer`.
+The request log records `/s/{id}` without the token.
+
+### What a guest sees and does
+
+The guest page shows the issue's key, summary, type, status, priority, assignee, description, comments, and attachments.
+The key is the one the share's creator sees.
+Comments from members show their display names.
+The page has no sidebar and links to nothing else on the server.
+Issue keys in the description and comments show as plain text, and the parent and child issues aren't shown.
+
+A guest can add comments and download the issue's attachments, and nothing else.
+They can't edit the issue, change its status, attach files, or search.
+A guest never appears in the assignee picker, user search, or member lists.
+
+A guest's comment records the share as its author, and its history entry records the share as the actor.
+The API reports that author with the name `share:{id}`, which no username can match, and the display name `Tyler (Guest)`.
+Nothing can assign an issue to that name, and searching for it finds nobody.
+
+[Local mode](#local-mode) has no sharing, since it listens only on 127.0.0.1 and nobody else could open a link.
+It hides the Share button, and its `/s/` and `/shared/` routes answer 404.
 
 ## Accounts
 
@@ -329,7 +390,9 @@ Revoking a key, removing or leaving a member, deleting a task, disabling an agen
 | `/admin/projects` | Site administrators | List every project with counts and members. |
 | `/admin/projects/{id}` | Site administrators | Show one project's members and delete the project. `/admin/projects/{id}/members/new` adds a member. |
 | `/admin/proxy` | Site administrators | Show the connecting address, the forwarding headers, which hops are trusted, and the client address the server resolved. |
-| `/browse/{key}` | Project members | Show one task with its parent, description, child tasks, comments, and attachments, under its project in the sidebar, and move it, assign it, comment, and attach files. `/browse/{key}/edit` edits it, and its Delete button leads to `/browse/{key}/delete`, which asks before deleting. |
+| `/browse/{key}` | Project members | Show one task with its parent, description, child tasks, comments, and attachments, under its project in the sidebar, and move it, assign it, comment, and attach files. `/browse/{key}/edit` edits it, and its Delete button leads to `/browse/{key}/delete`, which asks before deleting. Its Share button opens the [share](#sharing) dialog. |
+| `/s/{id}/{token}` | Anyone with a share link | Set the share's cookie and redirect to `/shared/{id}`. |
+| `/shared/{id}` | Guests with the share's cookie | Show the shared task, add a comment, and download its attachments. |
 
 Orca links each issue to `{site}/browse/{KEY}`, so a task's page lives at that path.
 The task list's filters are URL parameters, so a view can be bookmarked: `show` (open, done, or all), `assignee` (me, none, or a username), `type`, `priority`, `labels`, `q` for text, and `sort` (created, priority, or key, else most recently updated).
@@ -388,6 +451,7 @@ API routes accept an API key as `Authorization: Bearer <key>`, which is what Orc
 They also accept HTTP Basic with the principal's username and an API key as the password, for tools that only speak Basic.
 They don't accept session cookies, so a page on another site can't make requests to the API with a signed-in user's cookie.
 The one exception is attachment downloads, which also accept a session so the `/browse` page can show images.
+They accept a share's cookie too, for the shared issue's attachments only, so the guest page can show them.
 
 Uploads require the `X-Atlassian-Token: no-check` header, as Jira does, which a cross-site form can't send.
 
@@ -560,11 +624,13 @@ Tables:
 - `issues`, unique on project ID and number, with labels as `text[]`, the reporter and assignee as memberships, and `parent_id`.
   A composite foreign key on the project ID keeps a parent in its child's project.
 - `comments` and `attachments`, with the author or uploader as a membership.
+  A comment's author is a membership or a share, and a check constraint requires exactly one.
   The `attachments` table holds metadata only.
-- `issue_history`: one row per changed field.
+- `issue_history`: one row per changed field, with the actor as a membership or a share, like comments.
 - `api_keys`: the key hash, name, principal, access, expiry, revocation, and last use.
 - `api_key_projects`: the projects a limited key can reach.
 - `reset_links`: the token hash, user, and expiry.
+- `shares`: the issue, the guest's name, the creator's membership, the link generation, the expiry, the revocation, and the last use.
 - `sessions`: owned by `scs/pgxstore`.
 
 Creating an issue increments the project's `next_number` with `UPDATE ... RETURNING` in the same transaction as the insert.
@@ -654,7 +720,8 @@ The server reads its configuration from flags or environment variables.
 | `ORCA_TASKS_LOG_FORMAT` | `json`, or `text` with `--local` | Log format, `json` or `text`. |
 | `ORCA_TASKS_LOCAL_DIR` | The XDG directories | One directory for everything `--local` keeps, instead of the XDG data, cache, and runtime directories. |
 
-Losing the secret key makes every TOTP secret unreadable, so each user then needs a reset link.
+Losing or changing the secret key makes every TOTP secret unreadable, so each user then needs a reset link.
+It also breaks every share link, and each one needs a new link.
 
 ### Client addresses
 
