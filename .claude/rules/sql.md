@@ -16,3 +16,5 @@ paths:
   See the [access rules in the design doc](../docs/design.md#access).
 - steveql-fmt formats SQL.
   Write the query, then run `mise run lint-fix` instead of aligning it by hand.
+- Write `!=`, not `<>`.
+  steveql-fmt marks each `<>` with a comment.
