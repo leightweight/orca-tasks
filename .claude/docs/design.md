@@ -217,10 +217,11 @@ The web interface shows a guest as their name followed by `(Guest)`, as in `Tyle
 
 ### Making and managing shares
 
-A Share button on the task's page opens a dialog that lists the issue's active shares, with each one's name, creator, expiry, and last use.
+A Share button on the task's page opens `/browse/{key}/shares`, which lists the issue's shares that haven't been revoked, with each one's name, creator, creation time, last use, and expiry.
 Any member can see the list.
-The share's creator and the project's administrators can copy a share's link, replace it, and revoke it.
-A new share needs a name and an expiry, which is a date or never.
+The share's creator and the project's administrators see each share's link with a Copy button, and can replace or revoke it, after a page that asks first.
+An expired share stays in the list, without its link, until someone revokes it.
+A new share, from `/browse/{key}/shares/new`, needs a name of up to 100 characters and an expiry: 7, 30, or 90 days, a year, or never.
 The expiry is fixed once the share exists.
 Only users create shares, from the web interface, so agents and the API can't.
 
@@ -238,7 +239,8 @@ Tokens are 256 bits, so guessing one isn't worth limiting, as with reset links.
 
 Opening a link answers with a short page that sets an `HttpOnly`, `SameSite=Lax` cookie holding the token for that share, and moves the browser to `/shared/{id}` with a `<meta http-equiv="refresh">` tag.
 The token then leaves the address bar and the browser's history, and the Referer header sent to sites the issue links to can't carry it.
-Each device that opens the link gets its own cookie.
+Each device that opens the link gets its own cookie, named for the share, so a guest with links to several tasks keeps them all.
+The cookie lasts until the share expires, or 400 days, the most browsers keep one, for a share that never expires.
 The page works with scripts blocked, since the refresh tag needs none.
 Guest pages also send `Referrer-Policy: no-referrer`.
 The request log records `/s/{id}` without the token.
@@ -264,10 +266,11 @@ Signal makes the preview on the sender's device, and only for HTTPS links.
 
 ### What a guest sees and does
 
-The guest page shows the issue's key, summary, type, status, priority, assignee, description, comments, and attachments.
+The guest page shows the issue's key, summary, type, status, priority, assignee, reporter, labels, description, comments, and attachments.
 The key is the one the share's creator sees.
 Comments from members show their display names.
 The page has no sidebar and links to nothing else on the server.
+It doesn't use the session, so a member who opens a share link sees what the guest sees.
 Issue keys in the description and comments show as plain text, and the parent and child issues aren't shown.
 
 A guest can add comments and download the issue's attachments, and nothing else.
@@ -410,7 +413,7 @@ Revoking a key, removing or leaving a member, deleting a task, disabling an agen
 | `/admin/projects` | Site administrators | List every project with counts and members. |
 | `/admin/projects/{id}` | Site administrators | Show one project's members and delete the project. `/admin/projects/{id}/members/new` adds a member. |
 | `/admin/proxy` | Site administrators | Show the connecting address, the forwarding headers, which hops are trusted, and the client address the server resolved. |
-| `/browse/{key}` | Project members | Show one task with its parent, description, child tasks, comments, and attachments, under its project in the sidebar, and move it, assign it, comment, and attach files. `/browse/{key}/edit` edits it, and its Delete button leads to `/browse/{key}/delete`, which asks before deleting. Its Share button opens the [share](#sharing) dialog. |
+| `/browse/{key}` | Project members | Show one task with its parent, description, child tasks, comments, and attachments, under its project in the sidebar, and move it, assign it, comment, and attach files. `/browse/{key}/edit` edits it, and its Delete button leads to `/browse/{key}/delete`, which asks before deleting. Its Share button leads to `/browse/{key}/shares`, which lists the task's [share links](#sharing), and `/browse/{key}/shares/new` makes one. |
 | `/s/{id}/{token}` | Anyone with a share link | Show the link's preview tags, set the share's cookie, and move to `/shared/{id}`. |
 | `/shared/{id}` | Guests with the share's cookie | Show the shared task, add a comment, and download its attachments. |
 
