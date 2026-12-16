@@ -236,11 +236,31 @@ The database stores no token, which lets the dialog show a share's link again at
 Replacing a link increments the generation, so the old link stops working and the share keeps its name and comments.
 Tokens are 256 bits, so guessing one isn't worth limiting, as with reset links.
 
-Opening a link sets an `HttpOnly`, `SameSite=Lax` cookie holding the token for that share, then redirects to `/shared/{id}`.
+Opening a link answers with a short page that sets an `HttpOnly`, `SameSite=Lax` cookie holding the token for that share, and moves the browser to `/shared/{id}` with a `<meta http-equiv="refresh">` tag.
 The token then leaves the address bar and the browser's history, and the Referer header sent to sites the issue links to can't carry it.
 Each device that opens the link gets its own cookie.
+The page works with scripts blocked, since the refresh tag needs none.
 Guest pages also send `Referrer-Policy: no-referrer`.
 The request log records `/s/{id}` without the token.
+
+### Link previews
+
+Share links usually travel through chat apps such as Slack and Signal, which fetch a link to show a preview.
+The page at `/s/{id}/{token}` carries Open Graph tags, so a person who has sent several links can tell them apart.
+It answers with those tags itself, rather than redirecting, because preview fetchers don't keep the cookie and would only reach a page they can't open.
+
+- `og:title` is the issue's key and summary, as in `SQLMESH-41: Backfill the orders model`.
+- `og:description` names the guest, as in `Shared with Tyler`.
+- `og:site_name` is `orca-tasks`, and `og:url` is the link itself.
+
+The preview leaves out the description and comments.
+A chat app keeps its copy of a preview after the link is revoked, so it should hold only what identifies the link.
+An expired or revoked link's page has only `orca-tasks` as its title, and says the link no longer works.
+
+Preview fetchers open links too, so only `/shared/{id}` records a share's last use, at most once a minute.
+A preview then doesn't look like the guest opening the task.
+Slack fetches previews from its own servers, so a server it can't reach shows no preview.
+Signal makes the preview on the sender's device, and only for HTTPS links.
 
 ### What a guest sees and does
 
@@ -391,7 +411,7 @@ Revoking a key, removing or leaving a member, deleting a task, disabling an agen
 | `/admin/projects/{id}` | Site administrators | Show one project's members and delete the project. `/admin/projects/{id}/members/new` adds a member. |
 | `/admin/proxy` | Site administrators | Show the connecting address, the forwarding headers, which hops are trusted, and the client address the server resolved. |
 | `/browse/{key}` | Project members | Show one task with its parent, description, child tasks, comments, and attachments, under its project in the sidebar, and move it, assign it, comment, and attach files. `/browse/{key}/edit` edits it, and its Delete button leads to `/browse/{key}/delete`, which asks before deleting. Its Share button opens the [share](#sharing) dialog. |
-| `/s/{id}/{token}` | Anyone with a share link | Set the share's cookie and redirect to `/shared/{id}`. |
+| `/s/{id}/{token}` | Anyone with a share link | Show the link's preview tags, set the share's cookie, and move to `/shared/{id}`. |
 | `/shared/{id}` | Guests with the share's cookie | Show the shared task, add a comment, and download its attachments. |
 
 Orca links each issue to `{site}/browse/{KEY}`, so a task's page lives at that path.
