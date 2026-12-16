@@ -1,0 +1,641 @@
+-- name: GetFederation :one
+SELECT  *
+FROM    federation
+WHERE   id = 1;
+
+-- name: InsertFederation :exec
+-- Two replicas starting at once can both try, so the second one keeps the
+-- first one's key.
+INSERT INTO federation
+    (id
+    ,public_key
+    ,private_key)
+VALUES
+    (1
+    ,@public_key
+    ,@private_key)
+ON CONFLICT (id) DO NOTHING;
+
+-- name: SetFederationEnabled :exec
+UPDATE  federation
+SET     enabled = @enabled
+WHERE   id = 1;
+
+-- name: ListPeers :many
+SELECT   p.*
+        ,(
+            SELECT  COUNT(*)
+            FROM    principals  pr
+            WHERE   pr.peer_id = p.id
+                    AND pr.kind = 'user'
+         )::BIGINT  AS  users
+FROM    peers   p
+WHERE   p.removed_at IS NULL
+ORDER BY p.host;
+
+-- name: GetPeer :one
+SELECT  *
+FROM    peers
+WHERE   id = @id;
+
+-- name: GetPeerByHost :one
+-- Only approved peers, so a removed one can't sign requests.
+SELECT  *
+FROM    peers
+WHERE   host = LOWER(@host)
+        AND removed_at IS NULL;
+
+-- name: InsertPeer :one
+INSERT INTO peers
+    (kind
+    ,host
+    ,base_url
+    ,public_key)
+VALUES
+    (@kind
+    ,LOWER(@host)
+    ,@base_url
+    ,@public_key)
+ON CONFLICT (host) DO
+    UPDATE SET
+         kind       = excluded.kind
+        ,base_url   = excluded.base_url
+        ,public_key = excluded.public_key
+        ,removed_at = NULL
+    WHERE   peers.removed_at IS NOT NULL
+RETURNING
+    *;
+
+-- name: RemovePeer :exec
+-- The row stays, so the principals and replicas that came from the peer keep
+-- their author and home. Its replicas stop receiving changes.
+UPDATE  peers
+SET     removed_at = NOW()
+WHERE   id = @id;
+
+-- name: UnfollowPeer :exec
+DELETE
+FROM    project_followers
+WHERE   peer_id = @peer_id;
+
+-- name: TouchPeer :exec
+UPDATE  peers
+SET     last_contact_at = NOW()
+WHERE   id = @id
+        AND (
+            last_contact_at IS NULL
+            OR  last_contact_at < NOW() - INTERVAL '1 minute'
+        );
+
+-- name: GetPrincipalByActor :one
+SELECT  *
+FROM    principals
+WHERE   actor_url = @actor_url;
+
+-- name: UpsertRemoteUser :one
+-- A remote user's display name can change on their server, so the latest one
+-- wins.
+INSERT INTO principals
+    (kind
+    ,username
+    ,display_name
+    ,peer_id
+    ,actor_url)
+VALUES
+    ('user'
+    ,@username
+    ,@display_name
+    ,@peer_id
+    ,@actor_url)
+ON CONFLICT (actor_url) DO
+    UPDATE SET
+        display_name = excluded.display_name
+RETURNING
+    *;
+
+-- name: UpsertRemoteAgent :one
+INSERT INTO principals
+    (kind
+    ,username
+    ,display_name
+    ,owner_id
+    ,peer_id
+    ,actor_url)
+VALUES
+    ('agent'
+    ,@username
+    ,@display_name
+    ,@owner_id
+    ,@peer_id
+    ,@actor_url)
+ON CONFLICT (actor_url) DO
+    UPDATE SET
+        display_name = excluded.display_name
+RETURNING
+    *;
+
+-- name: AppendProjectLog :execrows
+-- Logs a change to a project, if this server is its home and another server
+-- follows it. The project's row lock orders the log the way the changes
+-- happened.
+WITH next AS (
+        UPDATE  projects
+        SET     log_seq = log_seq + 1
+        WHERE   id = @project_id
+                AND home_peer_id IS NULL
+                AND EXISTS (
+                        SELECT  1
+                        FROM    project_followers   f
+                        WHERE   f.project_id = @project_id
+                    )
+        RETURNING
+            log_seq
+    )
+INSERT INTO project_log
+    (project_id
+    ,seq
+    ,origin
+    ,event)
+SELECT   @project_id
+        ,next.log_seq
+        ,sqlc.narg(origin)
+        ,@event
+FROM    next;
+
+-- name: IssueState :one
+SELECT   sqlc.embed(i)
+        ,pi.number  AS  parent_number
+FROM        issues  i
+LEFT JOIN   issues  pi  ON  pi.id = i.parent_id
+WHERE   i.id = @id;
+
+-- name: GetIssue :one
+SELECT  *
+FROM    issues
+WHERE   id = @id;
+
+-- name: MembershipPeople :many
+-- The people behind memberships, with an agent's owner, to name them in
+-- activities.
+SELECT   m.id                                   AS  membership_id
+        ,m.role
+        ,(m.removed_at IS NOT NULL)::BOOLEAN    AS  removed
+        ,sqlc.embed(p)
+        ,o.username                             AS  owner_username
+        ,o.display_name                         AS  owner_display_name
+        ,o.actor_url                            AS  owner_actor_url
+FROM        memberships m
+INNER JOIN  principals  p   ON  p.id = m.principal_id
+LEFT JOIN   principals  o   ON  o.id = p.owner_id
+WHERE   m.id = ANY(@ids::BIGINT[]);
+
+-- name: ProjectMemberships :many
+-- A project's user memberships, removed ones too, for a replica's snapshot.
+-- Agents follow their owners, so they aren't listed.
+SELECT  m.id
+FROM        memberships m
+INNER JOIN  principals  p   ON  p.id = m.principal_id
+WHERE   m.project_id = @project_id
+        AND p.kind = 'user';
+
+-- name: AddFollower :exec
+INSERT INTO project_followers
+    (project_id
+    ,peer_id)
+VALUES
+    (@project_id
+    ,@peer_id)
+ON CONFLICT (project_id, peer_id) DO NOTHING;
+
+-- name: IsFollower :one
+SELECT  EXISTS (
+            SELECT  1
+            FROM    project_followers
+            WHERE   project_id = @project_id
+                    AND peer_id = @peer_id
+        );
+
+-- name: ProjectLogAfter :many
+SELECT  *
+FROM    project_log
+WHERE   project_id = @project_id
+        AND seq > @after
+ORDER BY seq
+LIMIT   @max_entries;
+
+-- name: FollowersBehind :many
+-- The replicas that haven't received a project's latest changes.
+SELECT   f.project_id
+        ,f.peer_id
+        ,f.delivered_seq
+        ,pe.base_url
+        ,pe.host
+FROM        project_followers   f
+INNER JOIN  projects            p   ON  p.id = f.project_id
+INNER JOIN  peers               pe  ON  pe.id = f.peer_id
+WHERE   f.delivered_seq < p.log_seq
+        AND pe.removed_at IS NULL
+        AND pe.base_url IS NOT NULL;
+
+-- name: SetDelivered :exec
+UPDATE  project_followers
+SET     delivered_seq = GREATEST(delivered_seq, @seq)
+WHERE   project_id = @project_id
+        AND peer_id = @peer_id;
+
+-- name: UnfollowIfNoMembers :exec
+-- A replica stops receiving changes once it has no members left in the
+-- project.
+DELETE
+FROM    project_followers   f
+WHERE   f.project_id = @project_id
+        AND f.peer_id = @peer_id
+        AND NOT EXISTS (
+                SELECT  1
+                FROM        memberships m
+                INNER JOIN  principals  p   ON  p.id = m.principal_id
+                WHERE   m.project_id = f.project_id
+                        AND m.removed_at IS NULL
+                        AND p.peer_id = f.peer_id
+                        AND p.kind = 'user'
+            );
+
+-- name: ProjectFollowers :many
+SELECT  pe.*
+FROM        project_followers   f
+INNER JOIN  peers               pe  ON  pe.id = f.peer_id
+WHERE   f.project_id = @project_id
+        AND pe.removed_at IS NULL;
+
+-- name: SnapshotIssues :many
+SELECT   sqlc.embed(i)
+        ,pi.number  AS  parent_number
+FROM        issues  i
+LEFT JOIN   issues  pi  ON  pi.id = i.parent_id
+WHERE   i.project_id = @project_id
+ORDER BY i.number;
+
+-- name: SnapshotComments :many
+SELECT   sqlc.embed(c)
+        ,i.number   AS  issue_number
+        ,s.name     AS  share_name
+FROM        comments    c
+INNER JOIN  issues      i   ON  i.id = c.issue_id
+LEFT JOIN   shares      s   ON  s.id = c.share_id
+WHERE   c.project_id = @project_id
+ORDER BY c.created_at
+        ,c.id;
+
+-- name: SnapshotHistory :many
+SELECT   sqlc.embed(h)
+        ,i.number   AS  issue_number
+        ,s.name     AS  share_name
+FROM        issue_history   h
+INNER JOIN  issues          i   ON  i.id = h.issue_id
+LEFT JOIN   shares          s   ON  s.id = h.share_id
+WHERE   h.project_id = @project_id
+ORDER BY h.created_at
+        ,h.id;
+
+-- name: SnapshotAttachments :many
+SELECT   sqlc.embed(a)
+        ,i.number   AS  issue_number
+FROM        attachments a
+INNER JOIN  issues      i   ON  i.id = a.issue_id
+WHERE   a.project_id = @project_id
+ORDER BY a.id;
+
+-- name: GetProjectByHomeURL :one
+SELECT  *
+FROM    projects
+WHERE   home_url = @home_url;
+
+-- name: InsertReplica :one
+INSERT INTO projects
+    (key
+    ,name
+    ,home_peer_id
+    ,home_url
+    ,log_seq)
+VALUES
+    (@key
+    ,@name
+    ,@home_peer_id
+    ,@home_url
+    ,@log_seq)
+RETURNING
+    *;
+
+-- name: LockReplica :one
+-- Locks a replica while it applies changes, so two batches apply in order.
+SELECT  *
+FROM    projects
+WHERE   id = @id
+FOR UPDATE;
+
+-- name: SetLogSeq :exec
+UPDATE  projects
+SET     log_seq = @log_seq
+WHERE   id = @id;
+
+-- name: DetachReplica :exec
+UPDATE  projects
+SET      detached_at        = COALESCE(detached_at, NOW())
+        ,detached_reason    = COALESCE(detached_reason, @reason)
+WHERE   id = @id;
+
+-- name: EnsureMembership :one
+-- The membership a principal has in a project, made removed if it has none,
+-- for someone a replica learns about from their past work.
+INSERT INTO memberships
+    (project_id
+    ,principal_id
+    ,role
+    ,key
+    ,removed_at)
+VALUES
+    (@project_id
+    ,@principal_id
+    ,'member'
+    ,@key
+    ,NOW())
+ON CONFLICT (project_id, principal_id) DO
+    UPDATE SET
+        project_id = excluded.project_id
+RETURNING
+    *;
+
+-- name: ReplicaInsertIssue :one
+INSERT INTO issues
+    (project_id
+    ,number
+    ,summary
+    ,description
+    ,status_id
+    ,type_id
+    ,priority_id
+    ,reporter_id
+    ,assignee_id
+    ,labels
+    ,created_at
+    ,updated_at)
+VALUES
+    (@project_id
+    ,@number
+    ,@summary
+    ,@description
+    ,@status_id
+    ,@type_id
+    ,@priority_id
+    ,@reporter_id
+    ,@assignee_id
+    ,@labels
+    ,@created_at
+    ,@updated_at)
+RETURNING
+    *;
+
+-- name: BumpNextNumber :exec
+-- Keeps a replica's counter past every number its home gave out, so a fork
+-- numbers new issues after them.
+UPDATE  projects
+SET     next_number = GREATEST(next_number, @next_number::INTEGER)
+WHERE   id = @id;
+
+-- name: ReplicaUpdateIssue :exec
+UPDATE  issues
+SET      summary        = @summary
+        ,description    = @description
+        ,status_id      = @status_id
+        ,type_id        = @type_id
+        ,priority_id    = @priority_id
+        ,assignee_id    = @assignee_id
+        ,parent_id      = @parent_id
+        ,labels         = @labels
+        ,updated_at     = @updated_at
+WHERE   id = @id;
+
+-- name: GetIssueByNumber :one
+SELECT  *
+FROM    issues
+WHERE   project_id = @project_id
+        AND number = @number;
+
+-- name: ReplicaInsertComment :one
+INSERT INTO comments
+    (project_id
+    ,issue_id
+    ,author_id
+    ,guest_name
+    ,body
+    ,object_url
+    ,created_at
+    ,updated_at)
+VALUES
+    (@project_id
+    ,@issue_id
+    ,sqlc.narg(author_id)
+    ,sqlc.narg(guest_name)
+    ,@body
+    ,@object_url
+    ,@created_at
+    ,@created_at)
+ON CONFLICT (object_url) DO NOTHING
+RETURNING
+    *;
+
+-- name: GetCommentByObjectURL :one
+SELECT  *
+FROM    comments
+WHERE   object_url = @object_url;
+
+-- name: ReplicaInsertHistory :exec
+INSERT INTO issue_history
+    (project_id
+    ,issue_id
+    ,actor_id
+    ,guest_name
+    ,field
+    ,old_value
+    ,new_value
+    ,created_at)
+VALUES
+    (@project_id
+    ,@issue_id
+    ,sqlc.narg(actor_id)
+    ,sqlc.narg(guest_name)
+    ,@field
+    ,sqlc.narg(old_value)
+    ,sqlc.narg(new_value)
+    ,@created_at);
+
+-- name: ReplicaInsertAttachment :one
+INSERT INTO attachments
+    (project_id
+    ,issue_id
+    ,uploader_id
+    ,filename
+    ,mime_type
+    ,size
+    ,sha256
+    ,object_url
+    ,created_at)
+VALUES
+    (@project_id
+    ,@issue_id
+    ,@uploader_id
+    ,@filename
+    ,@mime_type
+    ,@size
+    ,@sha256
+    ,@object_url
+    ,@created_at)
+ON CONFLICT (object_url) DO NOTHING
+RETURNING
+    *;
+
+-- name: DeleteAttachmentByObjectURL :exec
+DELETE
+FROM    attachments
+WHERE   object_url = @object_url;
+
+-- name: InsertInvite :one
+INSERT INTO federation_invites
+    (direction
+    ,activity_id
+    ,peer_id
+    ,principal_id
+    ,project_id
+    ,project_url
+    ,project_key
+    ,project_name
+    ,inviter
+    ,role)
+VALUES
+    (@direction
+    ,@activity_id
+    ,@peer_id
+    ,@principal_id
+    ,sqlc.narg(project_id)
+    ,@project_url
+    ,@project_key
+    ,@project_name
+    ,@inviter
+    ,@role)
+ON CONFLICT (activity_id) DO
+    UPDATE SET
+        activity_id = excluded.activity_id
+RETURNING
+    *;
+
+-- name: GetInvite :one
+SELECT  *
+FROM    federation_invites
+WHERE   id = @id;
+
+-- name: GetInviteByActivity :one
+SELECT  *
+FROM    federation_invites
+WHERE   activity_id = @activity_id;
+
+-- name: ReceivedInvites :many
+-- The invitations a user hasn't answered, from servers that are still
+-- approved.
+SELECT  i.*
+FROM        federation_invites  i
+INNER JOIN  peers               pe  ON  pe.id = i.peer_id
+WHERE   i.principal_id = @principal_id
+        AND i.direction = 'received'
+        AND i.answered_at IS NULL
+        AND pe.removed_at IS NULL
+ORDER BY i.created_at;
+
+-- name: AnswerInvite :execrows
+UPDATE  federation_invites
+SET     answered_at = NOW()
+WHERE   id = @id
+        AND answered_at IS NULL;
+
+-- name: ReopenInvite :exec
+UPDATE  federation_invites
+SET     answered_at = NULL
+WHERE   id = @id;
+
+-- name: SentInvites :many
+-- The invitations a project sent that nobody has answered.
+SELECT   i.*
+        ,p.username
+FROM        federation_invites  i
+INNER JOIN  principals          p   ON  p.id = i.principal_id
+WHERE   i.project_id = @project_id
+        AND i.direction = 'sent'
+        AND i.answered_at IS NULL
+ORDER BY i.created_at;
+
+-- name: HasLocalMembers :one
+-- Whether any of this server's own users is still an active member of a
+-- project.
+SELECT  EXISTS (
+            SELECT  1
+            FROM        memberships m
+            INNER JOIN  principals  p   ON  p.id = m.principal_id
+            WHERE   m.project_id = @project_id
+                    AND m.removed_at IS NULL
+                    AND p.peer_id IS NULL
+                    AND p.kind = 'user'
+        );
+
+-- name: SetIssueParent :exec
+UPDATE  issues
+SET     parent_id = sqlc.narg(parent_id)
+WHERE   id = @id;
+
+-- name: GetAttachmentByID :one
+SELECT  *
+FROM    attachments
+WHERE   id = @id;
+
+-- name: GetAttachmentByObjectURL :one
+SELECT  *
+FROM    attachments
+WHERE   object_url = @object_url;
+
+-- name: SetAttachmentFetched :exec
+UPDATE  attachments
+SET     fetched_at = NOW()
+WHERE   id = @id;
+
+-- name: UnfetchedAttachments :many
+-- Attachments a replica has the rows of but not the files, oldest first.
+SELECT   a.*
+        ,p.home_peer_id
+FROM        attachments a
+INNER JOIN  projects    p   ON  p.id = a.project_id
+WHERE   a.object_url IS NOT NULL
+        AND a.fetched_at IS NULL
+        AND p.home_peer_id IS NOT NULL
+        AND p.detached_at IS NULL
+ORDER BY a.id
+LIMIT   @max_attachments;
+
+-- name: RelinkDescriptions :exec
+-- Points a replica's descriptions at its own copy of an attachment, for text
+-- that arrived before the attachment did.
+UPDATE  issues
+SET     description = regexp_replace(description, @pattern::TEXT, @replacement::TEXT, 'g')
+WHERE   project_id = @project_id
+        AND description ~ @pattern::TEXT;
+
+-- name: RelinkComments :exec
+UPDATE  comments
+SET     body = regexp_replace(body, @pattern::TEXT, @replacement::TEXT, 'g')
+WHERE   project_id = @project_id
+        AND body ~ @pattern::TEXT;
+
+-- name: NotifyFederation :exec
+-- Wakes the federation loop once the transaction commits, for a change to
+-- send or an attachment to fetch.
+NOTIFY federation;
+
+-- name: ListenFederation :exec
+LISTEN federation;

@@ -11,7 +11,7 @@ import (
 )
 
 const getAttachment = `-- name: GetAttachment :one
-SELECT  id, project_id, issue_id, uploader_id, filename, mime_type, size, sha256, created_at
+SELECT  id, project_id, issue_id, uploader_id, filename, mime_type, size, sha256, created_at, object_url, fetched_at
 FROM    attachments
 WHERE   id = $1
 `
@@ -30,6 +30,8 @@ func (q *Queries) GetAttachment(ctx context.Context, id int64) (Attachment, erro
 		&i.Size,
 		&i.Sha256,
 		&i.CreatedAt,
+		&i.ObjectUrl,
+		&i.FetchedAt,
 	)
 	return i, err
 }
@@ -108,7 +110,7 @@ VALUES
     ,$3::BIGINT
     ,$4)
 RETURNING
-    id, project_id, issue_id, author_id, body, created_at, updated_at, share_id
+    id, project_id, issue_id, author_id, body, created_at, updated_at, share_id, object_url, guest_name
 `
 
 type InsertGuestCommentParams struct {
@@ -135,6 +137,8 @@ func (q *Queries) InsertGuestComment(ctx context.Context, arg InsertGuestComment
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.ShareID,
+		&i.ObjectUrl,
+		&i.GuestName,
 	)
 	return i, err
 }

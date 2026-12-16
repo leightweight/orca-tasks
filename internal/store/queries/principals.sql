@@ -3,6 +3,7 @@ SELECT  EXISTS (
             SELECT  1
             FROM    principals
             WHERE   kind = 'user'
+                    AND peer_id IS NULL
         );
 
 -- name: CreateUser :one
@@ -78,7 +79,8 @@ WHERE   id = @id;
 UPDATE  principals
 SET     site_admin = @site_admin
 WHERE   id = @id
-        AND kind = 'user';
+        AND kind = 'user'
+        AND peer_id IS NULL;
 
 -- name: CreateAgent :one
 INSERT INTO principals
@@ -207,6 +209,7 @@ LEFT JOIN   assigned        ON  assigned.account_id = u.id
 LEFT JOIN   commented       ON  commented.account_id = u.id
 LEFT JOIN   attached        ON  attached.account_id = u.id
 WHERE   u.kind = 'user'
+        AND u.peer_id IS NULL
 ORDER BY u.username;
 
 -- name: DeleteRecoveryCodes :exec
@@ -251,7 +254,8 @@ INNER JOIN  principals  p   ON  p.id = r.principal_id
 WHERE   r.token_hash = @token_hash
         AND r.used_at IS NULL
         AND r.expires_at > NOW()
-        AND p.kind = 'user';
+        AND p.kind = 'user'
+        AND p.peer_id IS NULL;
 
 -- name: UseResetLinks :exec
 -- Completing one link uses every open link for the user, so an older link

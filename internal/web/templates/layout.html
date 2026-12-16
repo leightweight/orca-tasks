@@ -65,6 +65,7 @@
           <li><a href="/admin/users"{{if current $.Path "/admin/users"}} aria-current="page"{{end}}>Users</a></li>
           <li><a href="/admin/projects"{{if current $.Path "/admin/projects"}} aria-current="page"{{end}}>All projects</a></li>
           <li><a href="/admin/proxy"{{if current $.Path "/admin/proxy"}} aria-current="page"{{end}}>Proxy check</a></li>
+          {{if $.Federation}}<li><a href="/admin/federation"{{if current $.Path "/admin/federation"}} aria-current="page"{{end}}>Federation</a></li>{{end}}
         </ul>
       </nav>
     </footer>
@@ -108,6 +109,7 @@
   {{end}}
   {{template "content" .}}
 {{end}}
+{{define "home"}}{{with homeHost .}} <span class="badge" data-variant="secondary" title="This project's home is {{.}}">{{.}}</span>{{end}}{{if .DetachedAt}} <span class="badge" data-variant="warning">read-only</span>{{end}}{{end}}
 {{define "role"}}{{if eq . "admin"}}<span class="badge outline">admin</span>{{else}}<span class="badge" data-variant="secondary">member</span>{{end}}{{end}}
 {{define "status"}}<span class="badge"{{if eq .Category "done"}} data-variant="success"{{else if eq .Category "indeterminate"}} data-variant="warning"{{else}} data-variant="secondary"{{end}}>{{.Status}}</span>{{end}}
 {{define "userBadges"}}{{if .SiteAdmin}} <span class="badge outline">admin</span>{{end}}{{if .DisabledAt}} <span class="badge" data-variant="secondary">disabled</span>{{end}}{{if not .PasswordHash}} <span class="badge" data-variant="warning">invited</span>{{end}}{{end}}

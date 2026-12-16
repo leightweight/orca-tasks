@@ -110,6 +110,10 @@ func (s *Store) CreateProject(ctx context.Context, userID int64, key, name strin
 // AddMember adds a user to a project, or changes their role if they're already
 // a member. It returns the key the user sees the project under.
 func (s *Store) AddMember(ctx context.Context, projectID, userID int64, role string) (string, error) {
+	if err := s.localHome(ctx, projectID); err != nil {
+		return "", err
+	}
+
 	var key string
 
 	err := s.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
@@ -155,23 +159,45 @@ func addMember(ctx context.Context, q *db.Queries, project db.Project, userID in
 		return "", err
 	}
 
-	return membership.Key, q.SyncAgentMemberships(ctx, db.SyncAgentMembershipsParams{UserID: userID, ProjectID: &project.ID})
+	if err := q.SyncAgentMemberships(ctx, db.SyncAgentMembershipsParams{UserID: userID, ProjectID: &project.ID}); err != nil {
+		return "", err
+	}
+
+	return membership.Key, logEvent(ctx, q, project.ID, Event{Type: EventMemberJoined, Member: &MemberState{Membership: membership.ID, Role: role}})
 }
 
 // RemoveMember removes a user and their agents from a project. Everything that
 // references their memberships stays. It refuses to remove the last
 // administrator with ErrLastAdmin.
 func (s *Store) RemoveMember(ctx context.Context, projectID, userID int64) error {
+	if err := s.localHome(ctx, projectID); err != nil {
+		return err
+	}
+
 	return s.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
 		if err := keepAnAdmin(ctx, q, projectID, userID); err != nil {
 			return err
 		}
 
-		if _, err := q.RemoveMembership(ctx, db.RemoveMembershipParams{ProjectID: projectID, UserID: userID}); err != nil {
+		membership, err := q.GetMembership(ctx, db.GetMembershipParams{ProjectID: projectID, PrincipalID: userID})
+		if err != nil {
 			return err
 		}
 
-		return q.SyncAgentMemberships(ctx, db.SyncAgentMembershipsParams{UserID: userID, ProjectID: &projectID})
+		removed, err := q.RemoveMembership(ctx, db.RemoveMembershipParams{ProjectID: projectID, UserID: userID})
+		if err != nil {
+			return err
+		}
+
+		if err := q.SyncAgentMemberships(ctx, db.SyncAgentMembershipsParams{UserID: userID, ProjectID: &projectID}); err != nil {
+			return err
+		}
+
+		if removed == 0 {
+			return nil
+		}
+
+		return logEvent(ctx, q, projectID, Event{Type: EventMemberLeft, Member: &MemberState{Membership: membership.ID, Role: membership.Role}})
 	})
 }
 
@@ -180,6 +206,10 @@ func (s *Store) RemoveMember(ctx context.Context, projectID, userID int64) error
 func (s *Store) SetMemberRole(ctx context.Context, projectID, userID int64, role string) error {
 	if role != RoleAdmin && role != RoleMember {
 		return fmt.Errorf("unknown role %q", role)
+	}
+
+	if err := s.localHome(ctx, projectID); err != nil {
+		return err
 	}
 
 	return s.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
@@ -194,9 +224,17 @@ func setRole(ctx context.Context, q *db.Queries, projectID, userID int64, role s
 		}
 	}
 
-	_, err := q.SetMembershipRole(ctx, db.SetMembershipRoleParams{ProjectID: projectID, UserID: userID, Role: role})
+	changed, err := q.SetMembershipRole(ctx, db.SetMembershipRoleParams{ProjectID: projectID, UserID: userID, Role: role})
+	if err != nil || changed == 0 {
+		return err
+	}
 
-	return err
+	membership, err := q.GetMembership(ctx, db.GetMembershipParams{ProjectID: projectID, PrincipalID: userID})
+	if err != nil {
+		return err
+	}
+
+	return logEvent(ctx, q, projectID, Event{Type: EventMemberJoined, Member: &MemberState{Membership: membership.ID, Role: role}})
 }
 
 // keepAnAdmin returns ErrLastAdmin if a user is a project's administrator and
@@ -309,4 +347,15 @@ func cmpOr(values ...string) string {
 	}
 
 	return ""
+}
+
+// FreeKey is the key a user gets for a project they join: the project's key,
+// or the key with the lowest number appended that they don't already use.
+func FreeKey(ctx context.Context, q *db.Queries, userID int64, want string) (string, error) {
+	taken, err := q.ActiveKeys(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+
+	return freeKey(taken, want), nil
 }

@@ -176,6 +176,7 @@ const issueDeletion = `-- name: IssueDeletion :one
 SELECT   COALESCE(rp.owner_id, rp.id)::BIGINT   AS  reporter_account
         ,COALESCE(cp.owner_id, cp.id)::BIGINT   AS  caller_account
         ,COALESCE(am.role, m.role)::TEXT        AS  account_role
+        ,m.id                                   AS  caller_membership
         ,EXISTS (
             SELECT  1
             FROM    issues  c
@@ -200,10 +201,11 @@ type IssueDeletionParams struct {
 }
 
 type IssueDeletionRow struct {
-	ReporterAccount int64
-	CallerAccount   int64
-	AccountRole     string
-	HasChildren     bool
+	ReporterAccount  int64
+	CallerAccount    int64
+	AccountRole      string
+	CallerMembership int64
+	HasChildren      bool
 }
 
 // Whether a principal may delete an issue, and whether the issue has children.
@@ -216,13 +218,14 @@ func (q *Queries) IssueDeletion(ctx context.Context, arg IssueDeletionParams) (I
 		&i.ReporterAccount,
 		&i.CallerAccount,
 		&i.AccountRole,
+		&i.CallerMembership,
 		&i.HasChildren,
 	)
 	return i, err
 }
 
 const listHistory = `-- name: ListHistory :many
-SELECT  id, project_id, issue_id, actor_id, field, old_value, new_value, created_at, share_id
+SELECT  id, project_id, issue_id, actor_id, field, old_value, new_value, created_at, share_id, guest_name
 FROM    issue_history
 WHERE   issue_id = $1
 ORDER BY created_at
@@ -248,6 +251,7 @@ func (q *Queries) ListHistory(ctx context.Context, issueID int64) ([]IssueHistor
 			&i.NewValue,
 			&i.CreatedAt,
 			&i.ShareID,
+			&i.GuestName,
 		); err != nil {
 			return nil, err
 		}

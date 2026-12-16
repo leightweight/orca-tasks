@@ -3,12 +3,14 @@ INSERT INTO comments
     (project_id
     ,issue_id
     ,author_id
-    ,body)
+    ,body
+    ,object_url)
 VALUES
     (@project_id
     ,@issue_id
     ,@author_id::BIGINT
-    ,@body)
+    ,@body
+    ,sqlc.narg(object_url))
 RETURNING
     *;
 

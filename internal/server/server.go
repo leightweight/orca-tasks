@@ -17,6 +17,7 @@ import (
 
 	"github.com/leightweight/orca-tasks/internal/attachments"
 	"github.com/leightweight/orca-tasks/internal/auth"
+	"github.com/leightweight/orca-tasks/internal/federation"
 	"github.com/leightweight/orca-tasks/internal/jira"
 	"github.com/leightweight/orca-tasks/internal/store"
 	"github.com/leightweight/orca-tasks/internal/web"
@@ -56,6 +57,9 @@ type App struct {
 	Store *store.Store
 	Files *attachments.Dir
 	Log   *slog.Logger
+
+	// Federation is nil in local mode.
+	Federation *federation.Federation
 
 	// Socket is the local mode socket, or empty.
 	Socket string
@@ -143,6 +147,17 @@ func Build(ctx context.Context, s *store.Store, cfg Config, log *slog.Logger) (*
 
 	if cfg.Socket == "" {
 		w.ShareLinks = box.ShareLinks()
+
+		fed, err := federation.New(ctx, s, box, baseURL, log, now)
+		if err != nil {
+			return nil, err
+		}
+
+		fed.Catalog = catalog
+		fed.Files = files
+		fed.MaxUpload = cfg.MaxUpload
+		s.Remote = fed
+		w.Federation = fed
 	}
 
 	hasUsers, err := s.HasUsers(ctx)
@@ -179,6 +194,10 @@ func Build(ctx context.Context, s *store.Store, cfg Config, log *slog.Logger) (*
 	mux := http.NewServeMux()
 	api.Register(mux)
 
+	if w.Federation != nil {
+		w.Federation.Register(mux)
+	}
+
 	if err := w.Register(mux); err != nil {
 		return nil, err
 	}
@@ -208,13 +227,14 @@ func Build(ctx context.Context, s *store.Store, cfg Config, log *slog.Logger) (*
 	})
 
 	return &App{
-		Handler:   logRequests(log, clientIPs.Of, mux),
-		SetupCode: w.SetupCode,
-		Socket:    cfg.Socket,
-		Store:     s,
-		Files:     files,
-		Log:       log,
-		limiter:   limiter,
+		Handler:    logRequests(log, clientIPs.Of, mux),
+		SetupCode:  w.SetupCode,
+		Socket:     cfg.Socket,
+		Store:      s,
+		Files:      files,
+		Log:        log,
+		Federation: w.Federation,
+		limiter:    limiter,
 	}, nil
 }
 
@@ -223,6 +243,10 @@ func (a *App) Run(ctx context.Context, addr string) error {
 	defer a.Store.Close()
 
 	go a.sweep(ctx)
+
+	if a.Federation != nil {
+		go a.Federation.Run(ctx)
+	}
 
 	server := &http.Server{
 		Addr:              addr,

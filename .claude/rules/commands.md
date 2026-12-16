@@ -25,6 +25,9 @@ If a task you need doesn't exist, add it to `.config/mise/config.toml` and list 
 - `mise run up`: build the image and run it with Postgres through `compose.yml`, on <http://localhost:8090>.
   `mise run down` stops them, and `mise run down --wipe` also deletes their data.
   mise installs `docker-compose`, so the tasks don't depend on a Compose plugin.
+- `mise run up:federation`: build the image and run two servers that can federate, through `compose.federation.yml`, on <http://tasks-a.localhost:8091> and <http://tasks-b.localhost:8092>.
+  Browsers send `*.localhost` to this machine, and the servers reach each other by the same names on their Docker network.
+  `mise run down:federation` stops them, and `mise run down:federation --wipe` also deletes their data.
 - `mise run release:snapshot`: build the release binaries and images locally without publishing them.
   The output goes in `.cache/dist/`.
   Before building, goreleaser runs go-licenses to collect the notices of the modules the binary bundles into `.cache/release/licenses`, which the archives and the image ship.

@@ -29,7 +29,7 @@ func (d *Dir) Save(ctx context.Context, s *store.Store, actor int64, issue db.Is
 		MimeType: upload.MIMEType,
 		Size:     upload.Size,
 		Sha256:   upload.SHA256,
-	})
+	}, upload.Open)
 	if err != nil {
 		d.Discard(upload)
 		return db.Attachment{}, err

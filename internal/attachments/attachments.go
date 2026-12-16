@@ -100,6 +100,9 @@ func (d *Dir) Receive(r io.Reader, declaredType string, maxBytes int64) (*Upload
 	return upload, nil
 }
 
+// Open reads an upload back, such as to send it to another server.
+func (u *Upload) Open() (io.ReadCloser, error) { return os.Open(u.path) }
+
 // Discard removes an upload that won't be kept.
 func (d *Dir) Discard(u *Upload) { _ = os.Remove(u.path) }
 

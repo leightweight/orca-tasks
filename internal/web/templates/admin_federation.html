@@ -1,0 +1,46 @@
+{{define "intro"}}<p>Federation lets people on other orca-tasks servers join this server's projects, and this server's people join theirs. Each server keeps a full copy of the projects its people belong to. Servers only talk to servers you approve here, and both sides have to approve each other.</p>{{end}}
+{{define "content"}}
+<div class="split">
+  <div class="split-main">
+    <section class="card">
+      <h2>Approved servers</h2>
+      <div class="table">
+      <table>
+        <thead><tr><th>Server</th><th class="num">People here</th><th>Last contact</th><th></th></tr></thead>
+        <tbody>
+        {{range .Data.Peers}}
+          <tr>
+            <td><code>{{.Host}}</code>{{if eq .Kind "local"}} <span class="badge" data-variant="secondary">local</span>{{end}}</td>
+            <td class="num">{{.Users}}</td>
+            <td>{{if .LastContactAt}}{{ago .LastContactAt}}{{else}}<span class="text-light">Never</span>{{end}}</td>
+            <td class="actions"><a class="button small outline" data-variant="danger" href="/admin/federation/peers/{{.ID}}/remove">Remove</a></td>
+          </tr>
+        {{else}}
+          <tr><td colspan="4" class="empty">No servers yet.</td></tr>
+        {{end}}
+        </tbody>
+      </table>
+      </div>
+      {{if .Data.Enabled}}
+      <form method="post" action="/admin/federation/peers" class="inline">
+        <label>Approve a server <input name="address" placeholder="tasks.example.org" required autocomplete="off"></label>
+        <button>Approve</button>
+      </form>
+      <p class="text-light">This server fetches the other server's key, so it must be running with federation turned on.</p>
+      {{end}}
+    </section>
+  </div>
+  <aside class="card split-side">
+    <dl class="fields stacked">
+      <dt>Federation</dt><dd>{{if .Data.Enabled}}<span class="badge" data-variant="success">on</span>{{else}}<span class="badge" data-variant="secondary">off</span>{{end}}</dd>
+      <dt>This server</dt><dd><code>{{.Data.Host}}</code></dd>
+      <dt>Key fingerprint</dt><dd><code>{{.Data.Fingerprint}}</code></dd>
+    </dl>
+    {{if .Data.Enabled}}
+    <form method="post" action="/admin/federation/disable"><button class="outline" data-variant="danger">Turn off</button></form>
+    {{else}}
+    <form method="post" action="/admin/federation/enable"><button>Turn on</button></form>
+    {{end}}
+  </aside>
+</div>
+{{end}}

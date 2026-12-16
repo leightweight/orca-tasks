@@ -37,11 +37,16 @@ func (s *Store) AddGuestComment(ctx context.Context, share db.Share, issue db.Is
 			return err
 		}
 
-		_, err = q.InsertHistory(ctx, []db.InsertHistoryParams{{
+		if _, err = q.InsertHistory(ctx, []db.InsertHistoryParams{{
 			ProjectID: issue.ProjectID, IssueID: issue.ID, ShareID: &share.ID, Field: "comment", NewValue: &body,
-		}})
+		}}); err != nil {
+			return err
+		}
 
-		return err
+		return logEvent(ctx, q, issue.ProjectID, Event{
+			Type: EventCommentAdded, Guest: share.Name, At: comment.CreatedAt, Number: issue.Number,
+			Comment: &CommentState{ID: comment.ID, Guest: share.Name, Body: body, Created: comment.CreatedAt},
+		})
 	})
 
 	return comment, err

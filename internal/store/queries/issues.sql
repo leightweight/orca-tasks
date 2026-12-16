@@ -223,6 +223,7 @@ FROM    ancestors;
 SELECT   COALESCE(rp.owner_id, rp.id)::BIGINT   AS  reporter_account
         ,COALESCE(cp.owner_id, cp.id)::BIGINT   AS  caller_account
         ,COALESCE(am.role, m.role)::TEXT        AS  account_role
+        ,m.id                                   AS  caller_membership
         ,EXISTS (
             SELECT  1
             FROM    issues  c

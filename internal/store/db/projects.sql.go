@@ -90,7 +90,7 @@ func (q *Queries) GetMembership(ctx context.Context, arg GetMembershipParams) (M
 
 const getMembershipByKey = `-- name: GetMembershipByKey :one
 SELECT   m.id, m.project_id, m.principal_id, m.role, m.key, m.created_at, m.removed_at
-        ,p.id, p.key, p.name, p.next_number, p.created_at
+        ,p.id, p.key, p.name, p.next_number, p.created_at, p.home_peer_id, p.home_url, p.log_seq, p.detached_at, p.detached_reason
 FROM        memberships m
 INNER JOIN  projects    p   ON  p.id = m.project_id
 WHERE   m.principal_id = $1
@@ -125,12 +125,17 @@ func (q *Queries) GetMembershipByKey(ctx context.Context, arg GetMembershipByKey
 		&i.Project.Name,
 		&i.Project.NextNumber,
 		&i.Project.CreatedAt,
+		&i.Project.HomePeerID,
+		&i.Project.HomeUrl,
+		&i.Project.LogSeq,
+		&i.Project.DetachedAt,
+		&i.Project.DetachedReason,
 	)
 	return i, err
 }
 
 const getProject = `-- name: GetProject :one
-SELECT  id, key, name, next_number, created_at
+SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason
 FROM    projects
 WHERE   id = $1
 `
@@ -144,6 +149,11 @@ func (q *Queries) GetProject(ctx context.Context, id int64) (Project, error) {
 		&i.Name,
 		&i.NextNumber,
 		&i.CreatedAt,
+		&i.HomePeerID,
+		&i.HomeUrl,
+		&i.LogSeq,
+		&i.DetachedAt,
+		&i.DetachedReason,
 	)
 	return i, err
 }
@@ -156,7 +166,7 @@ VALUES
     ($1
     ,$2)
 RETURNING
-    id, key, name, next_number, created_at
+    id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason
 `
 
 type InsertProjectParams struct {
@@ -173,12 +183,17 @@ func (q *Queries) InsertProject(ctx context.Context, arg InsertProjectParams) (P
 		&i.Name,
 		&i.NextNumber,
 		&i.CreatedAt,
+		&i.HomePeerID,
+		&i.HomeUrl,
+		&i.LogSeq,
+		&i.DetachedAt,
+		&i.DetachedReason,
 	)
 	return i, err
 }
 
 const listAllProjects = `-- name: ListAllProjects :many
-SELECT   p.id, p.key, p.name, p.next_number, p.created_at
+SELECT   p.id, p.key, p.name, p.next_number, p.created_at, p.home_peer_id, p.home_url, p.log_seq, p.detached_at, p.detached_reason
         ,(
             SELECT  COUNT(*)
             FROM    issues  i
@@ -221,6 +236,11 @@ func (q *Queries) ListAllProjects(ctx context.Context) ([]ListAllProjectsRow, er
 			&i.Project.Name,
 			&i.Project.NextNumber,
 			&i.Project.CreatedAt,
+			&i.Project.HomePeerID,
+			&i.Project.HomeUrl,
+			&i.Project.LogSeq,
+			&i.Project.DetachedAt,
+			&i.Project.DetachedReason,
 			&i.Issues,
 			&i.Members,
 		); err != nil {
@@ -236,7 +256,7 @@ func (q *Queries) ListAllProjects(ctx context.Context) ([]ListAllProjectsRow, er
 
 const listMembers = `-- name: ListMembers :many
 SELECT   m.id, m.project_id, m.principal_id, m.role, m.key, m.created_at, m.removed_at
-        ,u.id, u.kind, u.username, u.display_name, u.email, u.owner_id, u.site_admin, u.password_hash, u.totp_secret, u.totp_last_step, u.session_version, u.disabled_at, u.created_at, u.last_sign_in_at
+        ,u.id, u.kind, u.username, u.display_name, u.email, u.owner_id, u.site_admin, u.password_hash, u.totp_secret, u.totp_last_step, u.session_version, u.disabled_at, u.created_at, u.last_sign_in_at, u.peer_id, u.actor_url
 FROM        memberships m
 INNER JOIN  principals  u   ON  u.id = m.principal_id
 WHERE   m.project_id = $1
@@ -282,6 +302,8 @@ func (q *Queries) ListMembers(ctx context.Context, projectID int64) ([]ListMembe
 			&i.Principal.DisabledAt,
 			&i.Principal.CreatedAt,
 			&i.Principal.LastSignInAt,
+			&i.Principal.PeerID,
+			&i.Principal.ActorUrl,
 		); err != nil {
 			return nil, err
 		}
@@ -295,7 +317,7 @@ func (q *Queries) ListMembers(ctx context.Context, projectID int64) ([]ListMembe
 
 const listMyProjects = `-- name: ListMyProjects :many
 SELECT   m.id, m.project_id, m.principal_id, m.role, m.key, m.created_at, m.removed_at
-        ,p.id, p.key, p.name, p.next_number, p.created_at
+        ,p.id, p.key, p.name, p.next_number, p.created_at, p.home_peer_id, p.home_url, p.log_seq, p.detached_at, p.detached_reason
         ,(
             SELECT  COUNT(*)
             FROM    issues  i
@@ -345,6 +367,11 @@ func (q *Queries) ListMyProjects(ctx context.Context, principalID int64) ([]List
 			&i.Project.Name,
 			&i.Project.NextNumber,
 			&i.Project.CreatedAt,
+			&i.Project.HomePeerID,
+			&i.Project.HomeUrl,
+			&i.Project.LogSeq,
+			&i.Project.DetachedAt,
+			&i.Project.DetachedReason,
 			&i.Issues,
 			&i.Members,
 		); err != nil {

@@ -36,6 +36,8 @@ type Attachment struct {
 	Size       int64
 	Sha256     []byte
 	CreatedAt  time.Time
+	ObjectUrl  *string
+	FetchedAt  *time.Time
 }
 
 type Comment struct {
@@ -47,6 +49,32 @@ type Comment struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 	ShareID   *int64
+	ObjectUrl *string
+	GuestName *string
+}
+
+type Federation struct {
+	ID         int32
+	Enabled    bool
+	PublicKey  []byte
+	PrivateKey []byte
+	CreatedAt  time.Time
+}
+
+type FederationInvite struct {
+	ID          int64
+	Direction   string
+	ActivityID  string
+	PeerID      int64
+	PrincipalID int64
+	ProjectID   *int64
+	ProjectUrl  string
+	ProjectKey  string
+	ProjectName string
+	Inviter     string
+	Role        string
+	CreatedAt   time.Time
+	AnsweredAt  *time.Time
 }
 
 type Issue struct {
@@ -76,6 +104,7 @@ type IssueHistory struct {
 	NewValue  *string
 	CreatedAt time.Time
 	ShareID   *int64
+	GuestName *string
 }
 
 type IssueType struct {
@@ -95,6 +124,33 @@ type Membership struct {
 	RemovedAt   *time.Time
 }
 
+type Peer struct {
+	ID            int64
+	Kind          string
+	Host          string
+	BaseUrl       *string
+	PublicKey     []byte
+	CreatedAt     time.Time
+	LastContactAt *time.Time
+	RemovedAt     *time.Time
+}
+
+type PendingChange struct {
+	ID            int64
+	ActivityID    string
+	ProjectID     int64
+	IssueID       *int64
+	PrincipalID   int64
+	Activity      []byte
+	Revert        []byte
+	State         string
+	Reason        *string
+	Attempts      int32
+	NextAttemptAt time.Time
+	ExpiresAt     time.Time
+	CreatedAt     time.Time
+}
+
 type Principal struct {
 	ID             int64
 	Kind           string
@@ -110,6 +166,8 @@ type Principal struct {
 	DisabledAt     *time.Time
 	CreatedAt      time.Time
 	LastSignInAt   *time.Time
+	PeerID         *int64
+	ActorUrl       *string
 }
 
 type Priority struct {
@@ -119,11 +177,31 @@ type Priority struct {
 }
 
 type Project struct {
-	ID         int64
-	Key        string
-	Name       string
-	NextNumber int32
-	CreatedAt  time.Time
+	ID             int64
+	Key            string
+	Name           string
+	NextNumber     int32
+	CreatedAt      time.Time
+	HomePeerID     *int64
+	HomeUrl        *string
+	LogSeq         int64
+	DetachedAt     *time.Time
+	DetachedReason *string
+}
+
+type ProjectFollower struct {
+	ProjectID    int64
+	PeerID       int64
+	DeliveredSeq int64
+	CreatedAt    time.Time
+}
+
+type ProjectLog struct {
+	ProjectID int64
+	Seq       int64
+	Origin    *string
+	Event     []byte
+	CreatedAt time.Time
 }
 
 type RecoveryCode struct {

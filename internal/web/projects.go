@@ -18,16 +18,30 @@ import (
 
 type projectsPage struct {
 	Projects []db.ListMyProjectsRow
+
+	// Invites are invitations to projects on other servers.
+	Invites []db.FederationInvite
 }
 
 func (w *Web) projects(rw http.ResponseWriter, r *http.Request) {
-	projects, err := w.Store.ListMyProjects(r.Context(), currentUser(r.Context()).ID)
+	ctx := r.Context()
+
+	projects, err := w.Store.ListMyProjects(ctx, currentUser(ctx).ID)
 	if err != nil {
 		w.serverError(rw, r, err)
 		return
 	}
 
-	w.render(rw, r, http.StatusOK, "projects", "Projects", projectsPage{Projects: projects})
+	page := projectsPage{Projects: projects}
+
+	if w.Federation != nil {
+		if page.Invites, err = w.Federation.ReceivedInvites(ctx, currentUser(ctx).ID); err != nil {
+			w.serverError(rw, r, err)
+			return
+		}
+	}
+
+	w.render(rw, r, http.StatusOK, "projects", "Projects", page)
 }
 
 func (w *Web) createProject(rw http.ResponseWriter, r *http.Request) {
@@ -86,7 +100,39 @@ func (w *Web) adminMembership(rw http.ResponseWriter, r *http.Request) (db.GetMe
 		return row, false
 	}
 
+	if ok && store.IsReplica(row.Project) {
+		w.redirectError(rw, r, "/projects/"+row.Membership.Key+"/members", "This project's home is "+homeHost(row.Project)+", so its administrators manage it there.")
+		return row, false
+	}
+
 	return row, ok
+}
+
+// writeFailed reports a change that failed. A problem with a federated
+// project, such as its home being unreachable, shows on the page the change
+// came from; anything else is a server error.
+func (w *Web) writeFailed(rw http.ResponseWriter, r *http.Request, back string, err error) {
+	if store.IsFederationError(err) {
+		w.redirectError(rw, r, back, capitalize(err.Error())+".")
+		return
+	}
+
+	w.serverError(rw, r, err)
+}
+
+// homeHost is the host of a replica's home, or empty for a project whose
+// home is this server.
+func homeHost(p db.Project) string {
+	if p.HomeUrl == nil {
+		return ""
+	}
+
+	u, err := url.Parse(*p.HomeUrl)
+	if err != nil {
+		return ""
+	}
+
+	return u.Host
 }
 
 type projectPage struct {
@@ -94,13 +140,23 @@ type projectPage struct {
 	Project    db.Project
 	Members    []db.ListMembersRow
 
+	// Invites are the invitations to people on other servers nobody has
+	// answered yet.
+	Invites []db.SentInvitesRow
+
 	// Admins counts the active administrators, so the page can keep the last
 	// one from leaving or stepping down.
 	Admins int
 }
 
-// Admin reports whether the signed-in user administers the project.
-func (p projectPage) Admin() bool { return p.Membership.Role == store.RoleAdmin }
+// Admin reports whether the signed-in user administers the project. A
+// replica's administrators manage it on its home.
+func (p projectPage) Admin() bool {
+	return p.Membership.Role == store.RoleAdmin && !store.IsReplica(p.Project) && p.Project.DetachedAt == nil
+}
+
+// Home is the host of a replica's home, or empty.
+func (p projectPage) Home() string { return homeHost(p.Project) }
 
 // project sends a project's address to its tasks.
 func (w *Web) project(rw http.ResponseWriter, r *http.Request) {
@@ -322,6 +378,13 @@ func (w *Web) projectMembers(rw http.ResponseWriter, r *http.Request) {
 
 	page := projectPage{Membership: row.Membership, Project: row.Project, Members: members}
 
+	if w.Federation != nil && page.Admin() {
+		if page.Invites, err = w.Federation.SentInvites(r.Context(), row.Project.ID); err != nil {
+			w.serverError(rw, r, err)
+			return
+		}
+	}
+
 	for _, m := range members {
 		if m.Membership.Role == store.RoleAdmin && m.Principal.DisabledAt == nil {
 			page.Admins++
@@ -375,7 +438,12 @@ func (w *Web) renameProject(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := w.Store.RenameProject(r.Context(), db.RenameProjectParams{ID: row.Project.ID, Name: name}); err != nil {
+	if err := w.Store.SetProjectName(r.Context(), row.Membership.ID, row.Project.ID, name); err != nil {
+		if store.IsFederationError(err) {
+			w.redirectError(rw, r, "/projects/"+row.Membership.Key+"/settings", capitalize(err.Error())+".")
+			return
+		}
+
 		w.serverError(rw, r, err)
 		return
 	}
@@ -402,8 +470,18 @@ func (w *Web) addMemberTo(rw http.ResponseWriter, r *http.Request, page formPage
 	back := page.Cancel
 	page.Form = r.PostForm
 
+	role := store.RoleMember
+	if r.PostFormValue("role") == store.RoleAdmin {
+		role = store.RoleAdmin
+	}
+
+	if strings.Contains(username, "@") {
+		w.inviteRemote(rw, r, page, username, role)
+		return
+	}
+
 	user, err := w.Store.GetPrincipalByUsername(ctx, username)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && user.Kind != "user") {
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (user.Kind != "user" || user.PeerID != nil)) {
 		w.fail(rw, r, "member_new", "Add a member", "There's no user named "+username+". Agents join with their owner.", page)
 		return
 	}
@@ -411,11 +489,6 @@ func (w *Web) addMemberTo(rw http.ResponseWriter, r *http.Request, page formPage
 	if err != nil {
 		w.serverError(rw, r, err)
 		return
-	}
-
-	role := store.RoleMember
-	if r.PostFormValue("role") == store.RoleAdmin {
-		role = store.RoleAdmin
 	}
 
 	key, err := w.Store.AddMember(ctx, project.ID, user.ID, role)
@@ -500,12 +573,21 @@ func (w *Web) deleteProject(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := w.Store.DeleteProject(r.Context(), row.Project.ID); err != nil {
+	if err := w.removeProject(r, row.Project); err != nil {
 		w.serverError(rw, r, err)
 		return
 	}
 
 	w.redirect(rw, r, "/projects", "Deleted "+row.Project.Name+".")
+}
+
+// removeProject deletes a project, telling the servers with a replica of it.
+func (w *Web) removeProject(r *http.Request, project db.Project) error {
+	if w.Federation != nil {
+		return w.Federation.DeleteProject(r.Context(), project)
+	}
+
+	return w.Store.DeleteProject(r.Context(), project.ID)
 }
 
 // lastAdmin says why a project's last administrator can't leave or step down.

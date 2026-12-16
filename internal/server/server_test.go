@@ -59,6 +59,7 @@ type site struct {
 	clock *clock
 	setup string
 	store *store.Store
+	app   *server.App
 }
 
 func newSite(t *testing.T) *site {
@@ -98,7 +99,7 @@ func newSiteWith(t *testing.T, configure func(*server.Config)) *site {
 	listener.Start()
 	t.Cleanup(listener.Close)
 
-	return &site{t: t, url: base, clock: c, setup: app.SetupCode, store: s}
+	return &site{t: t, url: base, clock: c, setup: app.SetupCode, store: s, app: app}
 }
 
 // browser is a client with its own cookies that doesn't follow redirects.

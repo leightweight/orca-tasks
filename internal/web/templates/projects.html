@@ -1,6 +1,30 @@
 {{define "intro"}}<p>Each project's key is yours: other members can see the same project under a different key, and issue keys follow yours, such as <code>OPS-12</code>.</p>{{end}}
 {{define "actions"}}<a class="button" href="/projects/new">New project</a>{{end}}
 {{define "content"}}
+{{if .Data.Invites}}
+<section class="card">
+  <h2>Invitations</h2>
+  <p>People on other servers invited you to their projects. Joining keeps a copy of the project on this server, so you work on it here like any other.</p>
+  <div class="table">
+  <table>
+    <thead><tr><th>Project</th><th>From</th><th>Role</th><th></th></tr></thead>
+    <tbody>
+    {{range .Data.Invites}}
+      <tr>
+        <td>{{.ProjectName}} <span class="text-light">· {{.ProjectKey}}</span></td>
+        <td>{{.Inviter}}</td>
+        <td>{{template "role" .Role}}</td>
+        <td class="actions">
+          <form method="post" action="/invitations/{{.ID}}/accept"><button class="small">Join</button></form>
+          <form method="post" action="/invitations/{{.ID}}/decline"><button class="small outline" data-variant="secondary">Decline</button></form>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+</section>
+{{end}}
 <section class="card">
   <div class="table">
   <table>
@@ -9,7 +33,7 @@
     {{range .Data.Projects}}
       <tr>
         <td><a href="/projects/{{.Membership.Key}}">{{.Membership.Key}}</a></td>
-        <td>{{.Project.Name}}</td>
+        <td>{{.Project.Name}}{{template "home" .Project}}</td>
         <td>{{template "role" .Membership.Role}}</td>
         <td class="num">{{.Issues}}</td>
         <td class="num">{{.Members}}</td>

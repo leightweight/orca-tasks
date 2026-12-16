@@ -284,6 +284,76 @@ Nothing can assign an issue to that name, and searching for it finds nobody.
 [Local mode](#local-mode) has no sharing, since it listens only on 127.0.0.1 and nobody else could open a link.
 It hides the Share button, and its `/s/` and `/shared/` routes answer 404.
 
+## Federation
+
+Servers can share projects, so a project can have members whose accounts are on other orca-tasks servers.
+Each project has one home, the server it was created on, which orders its changes and numbers its issues.
+Every other server with a member in the project keeps a full copy of it, called a replica.
+[The federation proposal](federation.md) has the parts not built yet, with diagrams.
+
+### Peers
+
+Federation is off until a site administrator turns it on, on the `/admin/federation` page.
+The administrator then approves each server to share with by its address, and the other server's administrators approve this one back.
+Approving a server fetches its Ed25519 public key from `/federation/actor`, which is the one federation route that answers without a signature.
+Removing a server keeps its row, so its users' past work keeps their names, and stops every request from it.
+
+Each server makes its key pair the first time it starts, and keeps the private key encrypted with the secret key, like TOTP secrets.
+Every request between servers carries an RFC 9421 signature, made with `yaronf/httpsign`, over the method, the body's digest, and an `Orca-Tasks-Target` header with the full URL the sender meant.
+The receiver checks that header against its own base URL, since a proxy can change the host and scheme it sees, so a request signed for one server can't be replayed at another.
+Signatures expire after five minutes.
+Every route but the server's actor needs a signed request from an approved server, so a stranger can't look up users or read projects, and they all answer 404 while federation is off.
+A server speaks only for its own users: an activity's actor and ID must be on the server that signed it.
+
+### Remote people
+
+A user on another server is a remote principal here, with the username `name@host`, as in `dan@tasks.example.org`.
+Local usernames can't contain `@`, so a remote one never collides with them.
+A remote principal has no password, can't sign in, and isn't one of the server's own users on the administration pages.
+An agent of a remote user is a remote agent whose owner is that user.
+
+Servers find users by WebFinger, at `/.well-known/webfinger`, and read their actors at `/federation/users/{username}`.
+A document that mentions someone, such as an issue's reporter, carries their actor URL, username, server, and display name, so a replica can record people from servers it never talked to.
+
+### Joining a project
+
+A project administrator adds someone on another server from the Add member page by entering `name@host`.
+The home sends their server an Invite, which shows on their Projects page until they join or decline.
+Joining sends an Accept to the home, which adds the membership and makes the joiner's server a follower of the project.
+The joiner's server then downloads a snapshot of the project, with its members, issues, comments, history, and attachment metadata, and the log after it.
+A replica's members see it on their Projects page with its home's host, and work on it there like any other project.
+Its administration, such as adding members or renaming it, happens on the home.
+
+### Changes
+
+The home logs every change to a project that another server follows, in the same transaction as the change, with a sequence number.
+A replica applies the log in order and remembers the last number it applied.
+The transaction that logs a change also sends a Postgres `NOTIFY`, which wakes the home's delivery loop to send new entries to each follower.
+The loop also runs every 30 seconds, to retry deliveries that failed.
+A replica that misses some entries fetches them from `/federation/projects/{id}/log`.
+
+A change made on a replica, through the web interface, the API, or the CLI, goes to the home first.
+The home checks the actor's membership and role, applies the change under the same locks as a local one, and answers with every entry the replica hasn't applied, the change included.
+The replica applies them before the request returns, so the person sees their change at once, and a new issue gets its number from the home.
+A home that doesn't answer within five seconds fails the change with HTTP 503, and nothing is queued.
+
+An edit to a summary or description carries the text it replaced.
+If the home's text has changed since, the home refuses the edit, the replica shows "Someone changed this text since you started editing it", and the replica has the newer text once it applies the answer.
+Other fields take the last change the home receives.
+Label edits travel as labels added and removed, so two people's label changes both land.
+
+### Attachments across servers
+
+Attachment IDs belong to the server that numbered them, so a replica stores text with links to its own copies.
+It rewrites links to the home's `/secure/attachment/{id}` when it applies text from the home, and back when it sends text home.
+A replica downloads each file from the home with a signed request, in the background, and checks it against its SHA-256 digest.
+An upload on a replica goes to the home first as a signed POST of the file's bytes, and the replica keeps its own copy of the file without downloading it back.
+
+### Leaving and deleting
+
+When the last of a server's members leaves a project, the home stops sending it changes, and its copy stays read-only.
+Deleting a project on its home tells its replicas, which keep their copies read-only too.
+
 ## Accounts
 
 ### First run
@@ -639,8 +709,10 @@ sqlc generates the query code from `.sql` files, and pgx runs it.
 Tables:
 
 - `principals`: users and agents, with `owner_id` set for agents, the password hash, encrypted TOTP secret, and last TOTP step for users, `site_admin`, `disabled_at`, and sign-in times.
+  A remote principal also has its peer and actor URL.
 - `recovery_codes`: the code hash, user, and when it was used.
 - `projects`, with `id`, `key`, and `next_number`.
+  A replica also has its home's peer and project URL, and every project has `log_seq`, the last change it logged or applied.
 - `memberships`: the project, the principal, the role, the user's key for the project, and `removed_at`.
   It is unique on project and principal, and on principal and key among active rows.
 - `statuses`, `issue_types`, and `priorities`, seeded by a migration.
@@ -655,6 +727,13 @@ Tables:
 - `reset_links`: the token hash, user, and expiry.
 - `shares`: the issue, the guest's name, the creator's membership, the link generation, the expiry, the revocation, and the last use.
 - `sessions`: owned by `scs/pgxstore`.
+- `federation`: one row, with whether federation is on and the server's key pair.
+- `peers`: approved servers, with their host, base URL, public key, and last contact.
+- `project_log`: on a home, each change to a followed project, by sequence number.
+- `project_followers`: the servers that follow each project, and the last change each received.
+- `federation_invites`: invitations a home sent or a user received.
+- `pending_changes`: reserved for changes a replica queues while its home is unreachable.
+- `comments` and `attachments` have an `object_url` naming the copy on the server that made them, and a guest's comment from another server keeps the guest's name.
 
 Creating an issue increments the project's `next_number` with `UPDATE ... RETURNING` in the same transaction as the insert.
 
@@ -820,6 +899,7 @@ Renovate opens dependency updates weekly.
 - Watchers, issue links other than parents, and editing or deleting comments.
 - Saved filters.
 - Translating JQL to SQL.
+- The rest of [the federation proposal](federation.md): queueing changes while a replica's home is unreachable, hosted projects for local-mode servers, share links on replicas, leaving a project from a replica, and moving or forking a project.
 
 ## Open risks
 

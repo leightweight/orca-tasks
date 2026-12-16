@@ -266,6 +266,11 @@ func (w *Web) createTask(rw http.ResponseWriter, r *http.Request) {
 		Parent:      fields.Parent,
 		Labels:      fields.Labels,
 	})
+	if store.IsFederationError(err) {
+		w.renderTaskForm(rw, r, http.StatusConflict, row.Membership.Key, "New task", capitalize(err.Error())+".", form)
+		return
+	}
+
 	if err != nil {
 		w.serverError(rw, r, err)
 		return
@@ -418,6 +423,11 @@ func (w *Web) updateTask(rw http.ResponseWriter, r *http.Request) {
 		w.renderTaskForm(rw, r, http.StatusBadRequest, row.ProjectKey, title,
 			form.Get("parent")+" is "+key+" or one of the tasks under it, so it can't be "+key+"'s parent.", form)
 
+		return
+	}
+
+	if store.IsFederationError(err) {
+		w.renderTaskForm(rw, r, http.StatusConflict, row.ProjectKey, title, capitalize(err.Error())+".", form)
 		return
 	}
 

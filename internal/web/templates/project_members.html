@@ -1,4 +1,4 @@
-{{define "intro"}}<p>Members see and change every task in {{.Data.Project.Name}}. Administrators also manage members and the project's settings.</p>{{end}}
+{{define "intro"}}<p>Members see and change every task in {{.Data.Project.Name}}. Administrators also manage members and the project's settings.{{with .Data.Home}} This project's home is <code>{{.}}</code>, so its administrators manage members there.{{end}}</p>{{end}}
 {{define "actions"}}{{if .Data.Admin}}<a class="button" href="/projects/{{.Data.Membership.Key}}/members/new">Add member</a>{{end}}{{end}}
 {{define "content"}}
 {{$admin := .Data.Admin}}
@@ -8,9 +8,9 @@
     <thead><tr><th>Username</th><th>Display name</th><th>Role</th><th></th></tr></thead>
     <tbody>
     {{range .Data.Members}}
-      {{$last := and (eq .Membership.Role "admin") (le $.Data.Admins 1)}}
+      {{$last := and (eq .Membership.Role "admin") (le $.Data.Admins 1) (not $.Data.Home)}}
       <tr>
-        <td>{{.Principal.Username}}</td>
+        <td>{{.Principal.Username}}{{if .Principal.PeerID}} <span class="badge" data-variant="secondary">remote</span>{{end}}</td>
         <td>{{.Principal.DisplayName}}</td>
         <td>
           {{if and $admin (not $last)}}
@@ -25,7 +25,7 @@
         <td class="actions">
           {{if $last}}
           <span class="text-light small">Only administrator</span>
-          {{else if or $admin (eq .Principal.ID $.User.ID)}}
+          {{else if or $admin (and (eq .Principal.ID $.User.ID) (not $.Data.Home))}}
           <a class="button small outline" data-variant="danger" href="/projects/{{$.Data.Membership.Key}}/members/{{.Principal.Username}}/remove">{{if eq .Principal.ID $.User.ID}}Leave{{else}}Remove{{end}}</a>
           {{end}}
         </td>
@@ -34,6 +34,10 @@
     </tbody>
   </table>
   </div>
+  {{if .Data.Invites}}
+  <h3 class="mt-4">Waiting to accept</h3>
+  <ul>{{range .Data.Invites}}<li><code>{{.Username}}</code> as {{.Role}}</li>{{end}}</ul>
+  {{end}}
   {{if and $admin (le .Data.Admins 1)}}<p class="mt-4">A project needs an administrator, so the last one can't leave or become a member. Make someone else an administrator first.</p>{{end}}
 </section>
 {{end}}

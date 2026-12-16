@@ -682,6 +682,22 @@ dl.fields dt {
 
 dl.fields dd {
   margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A narrow column, such as a side card, puts each label above its value. */
+dl.fields.stacked {
+  grid-template-columns: 1fr;
+  gap: var(--space-1);
+}
+
+dl.fields.stacked dd + dt {
+  margin-block-start: var(--space-3);
+}
+
+dl.fields + form {
+  margin-block-start: var(--space-4);
 }
 
 .markdown img {

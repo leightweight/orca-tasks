@@ -14,14 +14,16 @@ INSERT INTO comments
     (project_id
     ,issue_id
     ,author_id
-    ,body)
+    ,body
+    ,object_url)
 VALUES
     ($1
     ,$2
     ,$3::BIGINT
-    ,$4)
+    ,$4
+    ,$5)
 RETURNING
-    id, project_id, issue_id, author_id, body, created_at, updated_at, share_id
+    id, project_id, issue_id, author_id, body, created_at, updated_at, share_id, object_url, guest_name
 `
 
 type InsertCommentParams struct {
@@ -29,6 +31,7 @@ type InsertCommentParams struct {
 	IssueID   int64
 	AuthorID  int64
 	Body      string
+	ObjectUrl *string
 }
 
 func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (Comment, error) {
@@ -37,6 +40,7 @@ func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (C
 		arg.IssueID,
 		arg.AuthorID,
 		arg.Body,
+		arg.ObjectUrl,
 	)
 	var i Comment
 	err := row.Scan(
@@ -48,12 +52,14 @@ func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (C
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.ShareID,
+		&i.ObjectUrl,
+		&i.GuestName,
 	)
 	return i, err
 }
 
 const listComments = `-- name: ListComments :many
-SELECT   c.id, c.project_id, c.issue_id, c.author_id, c.body, c.created_at, c.updated_at, c.share_id
+SELECT   c.id, c.project_id, c.issue_id, c.author_id, c.body, c.created_at, c.updated_at, c.share_id, c.object_url, c.guest_name
         ,COALESCE(u.username, 'share:' || s.id)::TEXT                                                                                                                                   AS  author_username
         ,COALESCE(u.display_name, s.name || ' (Guest)')::TEXT                                                                                                                           AS  author_name
         ,COALESCE(u.email, '')::TEXT                                                                                                                                                    AS  author_email
@@ -97,6 +103,8 @@ func (q *Queries) ListComments(ctx context.Context, issueID int64) ([]ListCommen
 			&i.Comment.CreatedAt,
 			&i.Comment.UpdatedAt,
 			&i.Comment.ShareID,
+			&i.Comment.ObjectUrl,
+			&i.Comment.GuestName,
 			&i.AuthorUsername,
 			&i.AuthorName,
 			&i.AuthorEmail,

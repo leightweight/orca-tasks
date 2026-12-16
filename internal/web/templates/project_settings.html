@@ -8,7 +8,9 @@
     <button data-variant="secondary">Change key</button>
   </form>
 </section>
-{{if .Data.Admin}}
+{{if .Data.Home}}
+<p class="text-light">This project's home is <code>{{.Data.Home}}</code>. This server keeps a copy of it, and its administrators rename or delete it there.{{if .Data.Project.DetachedAt}} This copy is read-only, because it no longer follows its home.{{end}}</p>
+{{else if .Data.Admin}}
 <section class="card">
   <h2>Name</h2>
   <form method="post" action="/projects/{{.Data.Membership.Key}}/rename" class="inline">

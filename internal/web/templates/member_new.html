@@ -3,7 +3,9 @@
 {{define "content"}}
 <section class="card narrow">
   <form method="post" action="{{.Data.Action}}" class="stack">
-    <label>Username <input name="username" required value="{{.Data.Form.Get "username"}}" autofocus></label>
+    <label>Username <input name="username" required value="{{.Data.Form.Get "username"}}" autofocus>
+      {{if .Federation}}<small data-hint>For someone on another server, enter their name and server, such as <code>dan@tasks.example.org</code>. They get an invitation to accept there.</small>{{end}}
+    </label>
     <label>Role
       <select name="role"><option value="member">member</option><option value="admin"{{if eq (.Data.Form.Get "role") "admin"}} selected{{end}}>admin</option></select>
       <small data-hint>Administrators also manage members and the project's settings.</small>

@@ -281,7 +281,7 @@ func (w *Web) adminDeleteProject(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := w.Store.DeleteProject(r.Context(), project.ID); err != nil {
+	if err := w.removeProject(r, project); err != nil {
 		w.serverError(rw, r, err)
 		return
 	}

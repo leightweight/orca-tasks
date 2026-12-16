@@ -53,6 +53,14 @@ type NewIssue struct {
 
 // CreateIssue numbers and inserts an issue, and records its creation.
 func (s *Store) CreateIssue(ctx context.Context, n NewIssue) (db.Issue, error) {
+	if home, err := s.remoteHome(ctx, n.ProjectID); err != nil || home != nil {
+		if err != nil {
+			return db.Issue{}, err
+		}
+
+		return s.Remote.CreateIssue(ctx, *home, n)
+	}
+
 	var issue db.Issue
 
 	err := s.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
@@ -87,11 +95,18 @@ func (s *Store) CreateIssue(ctx context.Context, n NewIssue) (db.Issue, error) {
 			return err
 		}
 
-		_, err = q.InsertHistory(ctx, []db.InsertHistoryParams{{
+		if _, err = q.InsertHistory(ctx, []db.InsertHistoryParams{{
 			ProjectID: issue.ProjectID, IssueID: issue.ID, ActorID: &n.Reporter, Field: "created",
-		}})
+		}}); err != nil {
+			return err
+		}
 
-		return err
+		state, err := issueState(ctx, q, issue.ID)
+		if err != nil {
+			return err
+		}
+
+		return logEvent(ctx, q, issue.ProjectID, Event{Type: EventIssueCreated, Actor: &n.Reporter, At: issue.CreatedAt, Number: issue.Number, Issue: state})
 	})
 
 	return issue, err
@@ -124,6 +139,12 @@ type IssueChange struct {
 
 	// Comment, if not empty, is added along with the change.
 	Comment string
+
+	// ExpectSummary and ExpectDescription, if set, are the values the change
+	// started from. If the issue's value has changed since, UpdateIssue fails
+	// with ErrStale rather than overwrite someone else's text.
+	ExpectSummary     *string
+	ExpectDescription *string
 }
 
 // UpdateIssue applies a change and records each field it changed. It locks
@@ -131,6 +152,19 @@ type IssueChange struct {
 // once both land instead of the later one undoing the earlier. A change of
 // parent that would make a cycle fails with ErrParentCycle.
 func (s *Store) UpdateIssue(ctx context.Context, catalog *Catalog, actor, issueID int64, change IssueChange) error {
+	if home, issue, err := s.remoteHomeOfIssue(ctx, issueID); err != nil || home != nil {
+		if err != nil {
+			return err
+		}
+
+		return s.Remote.UpdateIssue(ctx, *home, actor, issue, change)
+	}
+
+	return s.updateIssue(ctx, catalog, actor, issueID, change)
+}
+
+// updateIssue is UpdateIssue on the project's home.
+func (s *Store) updateIssue(ctx context.Context, catalog *Catalog, actor, issueID int64, change IssueChange) error {
 	return s.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
 		if change.SetParent {
 			if err := q.LockIssueProject(ctx, issueID); err != nil {
@@ -144,6 +178,11 @@ func (s *Store) UpdateIssue(ctx context.Context, catalog *Catalog, actor, issueI
 		}
 
 		i := locked.Issue
+
+		if (change.ExpectSummary != nil && *change.ExpectSummary != i.Summary) ||
+			(change.ExpectDescription != nil && *change.ExpectDescription != i.Description) {
+			return ErrStale
+		}
 		history := []db.InsertHistoryParams{}
 
 		record := func(field string, oldValue, newValue *string) {
@@ -255,10 +294,14 @@ func (s *Store) UpdateIssue(ctx context.Context, catalog *Catalog, actor, issueI
 			if _, err := q.InsertHistory(ctx, history); err != nil {
 				return err
 			}
+
+			if err := logUpdate(ctx, q, actor, i, history); err != nil {
+				return err
+			}
 		}
 
 		if strings.TrimSpace(change.Comment) != "" {
-			_, err := addComment(ctx, q, actor, i, change.Comment)
+			_, err := addComment(ctx, q, actor, i, change.Comment, nil)
 			return err
 		}
 
@@ -266,14 +309,43 @@ func (s *Store) UpdateIssue(ctx context.Context, catalog *Catalog, actor, issueI
 	})
 }
 
+// logUpdate logs an issue's new state and the fields that changed.
+func logUpdate(ctx context.Context, q *db.Queries, actor int64, i db.Issue, history []db.InsertHistoryParams) error {
+	state, err := issueState(ctx, q, i.ID)
+	if err != nil {
+		return err
+	}
+
+	entries := make([]HistoryEntry, len(history))
+	for n, h := range history {
+		entries[n] = HistoryEntry{Field: h.Field, Old: h.OldValue, New: h.NewValue}
+	}
+
+	return logEvent(ctx, q, i.ProjectID, Event{Type: EventIssueUpdated, Actor: &actor, Number: i.Number, Issue: state, History: entries})
+}
+
 // AddComment adds a comment to an issue and records it.
 func (s *Store) AddComment(ctx context.Context, actor int64, issue db.Issue, body string) (db.Comment, error) {
+	if home, err := s.remoteHome(ctx, issue.ProjectID); err != nil || home != nil {
+		if err != nil {
+			return db.Comment{}, err
+		}
+
+		return s.Remote.AddComment(ctx, *home, actor, issue, body)
+	}
+
+	return s.AddRemoteComment(ctx, actor, issue, body, nil)
+}
+
+// AddRemoteComment adds a comment on this server as the project's home, with
+// its URL on the server that made it. A nil URL is a comment made here.
+func (s *Store) AddRemoteComment(ctx context.Context, actor int64, issue db.Issue, body string, objectURL *string) (db.Comment, error) {
 	var comment db.Comment
 
 	err := s.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
 		var err error
 
-		comment, err = addComment(ctx, q, actor, issue, body)
+		comment, err = addComment(ctx, q, actor, issue, body, objectURL)
 
 		return err
 	})
@@ -281,8 +353,8 @@ func (s *Store) AddComment(ctx context.Context, actor int64, issue db.Issue, bod
 	return comment, err
 }
 
-func addComment(ctx context.Context, q *db.Queries, actor int64, issue db.Issue, body string) (db.Comment, error) {
-	comment, err := q.InsertComment(ctx, db.InsertCommentParams{ProjectID: issue.ProjectID, IssueID: issue.ID, AuthorID: actor, Body: body})
+func addComment(ctx context.Context, q *db.Queries, actor int64, issue db.Issue, body string, objectURL *string) (db.Comment, error) {
+	comment, err := q.InsertComment(ctx, db.InsertCommentParams{ProjectID: issue.ProjectID, IssueID: issue.ID, AuthorID: actor, Body: body, ObjectUrl: objectURL})
 	if err != nil {
 		return comment, err
 	}
@@ -291,11 +363,16 @@ func addComment(ctx context.Context, q *db.Queries, actor int64, issue db.Issue,
 		return comment, err
 	}
 
-	_, err = q.InsertHistory(ctx, []db.InsertHistoryParams{{
+	if _, err = q.InsertHistory(ctx, []db.InsertHistoryParams{{
 		ProjectID: issue.ProjectID, IssueID: issue.ID, ActorID: &actor, Field: "comment", NewValue: &body,
-	}})
+	}}); err != nil {
+		return comment, err
+	}
 
-	return comment, err
+	return comment, logEvent(ctx, q, issue.ProjectID, Event{
+		Type: EventCommentAdded, Actor: &actor, At: comment.CreatedAt, Number: issue.Number,
+		Comment: &CommentState{ID: comment.ID, ObjectURL: objectURL, Author: &actor, Body: body, Created: comment.CreatedAt},
+	})
 }
 
 // CleanLabels trims labels, drops empty ones and duplicates, and keeps the
@@ -334,6 +411,15 @@ func deref(s *string) string {
 // project first, as creating an issue and changing a parent do, so no child
 // can appear between the check and the delete.
 func (s *Store) DeleteIssue(ctx context.Context, principalID, issueID int64) error {
+	home, issue, err := s.remoteHomeOfIssue(ctx, issueID)
+	if err != nil {
+		return err
+	}
+
+	if home != nil {
+		return s.Remote.DeleteIssue(ctx, *home, principalID, issue)
+	}
+
 	return s.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
 		if err := q.LockIssueProject(ctx, issueID); err != nil {
 			return err
@@ -352,7 +438,11 @@ func (s *Store) DeleteIssue(ctx context.Context, principalID, issueID int64) err
 			return ErrHasChildren
 		}
 
-		return q.DeleteIssue(ctx, issueID)
+		if err := q.DeleteIssue(ctx, issueID); err != nil {
+			return err
+		}
+
+		return logEvent(ctx, q, issue.ProjectID, Event{Type: EventIssueDeleted, Actor: &d.CallerMembership, Number: issue.Number})
 	})
 }
 

@@ -1,0 +1,87 @@
+# Runs two orca-tasks servers that can federate with each other, for trying
+# federation on one machine:
+#
+#   mise run up:federation
+#
+# then open http://tasks-a.localhost:8091/setup and
+# http://tasks-b.localhost:8092/setup with the setup codes from the log.
+# Browsers send *.localhost to this machine, and the servers reach each other
+# by the same names on their Docker network, so each server's base URL works
+# from both sides. Each server listens on the port it publishes, for the same
+# reason. The secret keys below are public, so don't use this setup for real
+# data.
+name: orca-tasks-federation
+
+x-postgres: &postgres
+  image: postgres:19-alpine
+  environment:
+    POSTGRES_USER: orca
+    POSTGRES_PASSWORD: orca
+    POSTGRES_DB: orca
+  healthcheck:
+    test: ["CMD", "pg_isready", "-U", "orca", "-d", "orca"]
+    interval: 1s
+    timeout: 3s
+    retries: 30
+
+x-server: &server
+  build: .
+  image: orca-tasks:dev
+  read_only: true
+
+services:
+  postgres-a:
+    <<: *postgres
+    volumes:
+      - postgres-a:/var/lib/postgresql
+
+  postgres-b:
+    <<: *postgres
+    volumes:
+      - postgres-b:/var/lib/postgresql
+
+  tasks-a:
+    <<: *server
+    depends_on:
+      postgres-a:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8091:8091"
+    environment:
+      ORCA_TASKS_DATABASE_URL: postgres://orca:orca@postgres-a:5432/orca?sslmode=disable
+      ORCA_TASKS_BASE_URL: http://tasks-a.localhost:8091
+      ORCA_TASKS_ADDR: ":8091"
+      ORCA_TASKS_SECRET_KEY: bG9jYWwtb25seS1rZXktZm9yLWZlZGVyYXRpb24tYWE=
+      ORCA_TASKS_LOG_FORMAT: text
+    volumes:
+      - data-a:/data
+    networks:
+      default:
+        aliases:
+          - tasks-a.localhost
+
+  tasks-b:
+    <<: *server
+    depends_on:
+      postgres-b:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8092:8092"
+    environment:
+      ORCA_TASKS_DATABASE_URL: postgres://orca:orca@postgres-b:5432/orca?sslmode=disable
+      ORCA_TASKS_BASE_URL: http://tasks-b.localhost:8092
+      ORCA_TASKS_ADDR: ":8092"
+      ORCA_TASKS_SECRET_KEY: bG9jYWwtb25seS1rZXktZm9yLWZlZGVyYXRpb24tYmI=
+      ORCA_TASKS_LOG_FORMAT: text
+    volumes:
+      - data-b:/data
+    networks:
+      default:
+        aliases:
+          - tasks-b.localhost
+
+volumes:
+  postgres-a:
+  postgres-b:
+  data-a:
+  data-b:

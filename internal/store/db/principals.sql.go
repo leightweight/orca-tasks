@@ -36,7 +36,7 @@ VALUES
     ,$2
     ,$3)
 RETURNING
-    id, kind, username, display_name, email, owner_id, site_admin, password_hash, totp_secret, totp_last_step, session_version, disabled_at, created_at, last_sign_in_at
+    id, kind, username, display_name, email, owner_id, site_admin, password_hash, totp_secret, totp_last_step, session_version, disabled_at, created_at, last_sign_in_at, peer_id, actor_url
 `
 
 type CreateAgentParams struct {
@@ -63,6 +63,8 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Princ
 		&i.DisabledAt,
 		&i.CreatedAt,
 		&i.LastSignInAt,
+		&i.PeerID,
+		&i.ActorUrl,
 	)
 	return i, err
 }
@@ -107,7 +109,7 @@ VALUES
     ,$5
     ,$6)
 RETURNING
-    id, kind, username, display_name, email, owner_id, site_admin, password_hash, totp_secret, totp_last_step, session_version, disabled_at, created_at, last_sign_in_at
+    id, kind, username, display_name, email, owner_id, site_admin, password_hash, totp_secret, totp_last_step, session_version, disabled_at, created_at, last_sign_in_at, peer_id, actor_url
 `
 
 type CreateUserParams struct {
@@ -144,6 +146,8 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (Princip
 		&i.DisabledAt,
 		&i.CreatedAt,
 		&i.LastSignInAt,
+		&i.PeerID,
+		&i.ActorUrl,
 	)
 	return i, err
 }
@@ -160,7 +164,7 @@ func (q *Queries) DeleteRecoveryCodes(ctx context.Context, principalID int64) er
 }
 
 const getPrincipal = `-- name: GetPrincipal :one
-SELECT  id, kind, username, display_name, email, owner_id, site_admin, password_hash, totp_secret, totp_last_step, session_version, disabled_at, created_at, last_sign_in_at
+SELECT  id, kind, username, display_name, email, owner_id, site_admin, password_hash, totp_secret, totp_last_step, session_version, disabled_at, created_at, last_sign_in_at, peer_id, actor_url
 FROM    principals
 WHERE   id = $1
 `
@@ -183,12 +187,14 @@ func (q *Queries) GetPrincipal(ctx context.Context, id int64) (Principal, error)
 		&i.DisabledAt,
 		&i.CreatedAt,
 		&i.LastSignInAt,
+		&i.PeerID,
+		&i.ActorUrl,
 	)
 	return i, err
 }
 
 const getPrincipalByUsername = `-- name: GetPrincipalByUsername :one
-SELECT  id, kind, username, display_name, email, owner_id, site_admin, password_hash, totp_secret, totp_last_step, session_version, disabled_at, created_at, last_sign_in_at
+SELECT  id, kind, username, display_name, email, owner_id, site_admin, password_hash, totp_secret, totp_last_step, session_version, disabled_at, created_at, last_sign_in_at, peer_id, actor_url
 FROM    principals
 WHERE   username = LOWER($1)
 `
@@ -211,18 +217,21 @@ func (q *Queries) GetPrincipalByUsername(ctx context.Context, username string) (
 		&i.DisabledAt,
 		&i.CreatedAt,
 		&i.LastSignInAt,
+		&i.PeerID,
+		&i.ActorUrl,
 	)
 	return i, err
 }
 
 const getResetLink = `-- name: GetResetLink :one
-SELECT  p.id, p.kind, p.username, p.display_name, p.email, p.owner_id, p.site_admin, p.password_hash, p.totp_secret, p.totp_last_step, p.session_version, p.disabled_at, p.created_at, p.last_sign_in_at
+SELECT  p.id, p.kind, p.username, p.display_name, p.email, p.owner_id, p.site_admin, p.password_hash, p.totp_secret, p.totp_last_step, p.session_version, p.disabled_at, p.created_at, p.last_sign_in_at, p.peer_id, p.actor_url
 FROM        reset_links r
 INNER JOIN  principals  p   ON  p.id = r.principal_id
 WHERE   r.token_hash = $1
         AND r.used_at IS NULL
         AND r.expires_at > NOW()
         AND p.kind = 'user'
+        AND p.peer_id IS NULL
 `
 
 type GetResetLinkRow struct {
@@ -247,6 +256,8 @@ func (q *Queries) GetResetLink(ctx context.Context, tokenHash []byte) (GetResetL
 		&i.Principal.DisabledAt,
 		&i.Principal.CreatedAt,
 		&i.Principal.LastSignInAt,
+		&i.Principal.PeerID,
+		&i.Principal.ActorUrl,
 	)
 	return i, err
 }
@@ -256,6 +267,7 @@ SELECT  EXISTS (
             SELECT  1
             FROM    principals
             WHERE   kind = 'user'
+                    AND peer_id IS NULL
         )
 `
 
@@ -285,7 +297,7 @@ func (q *Queries) InsertRecoveryCodes(ctx context.Context, arg InsertRecoveryCod
 }
 
 const listAgents = `-- name: ListAgents :many
-SELECT  id, kind, username, display_name, email, owner_id, site_admin, password_hash, totp_secret, totp_last_step, session_version, disabled_at, created_at, last_sign_in_at
+SELECT  id, kind, username, display_name, email, owner_id, site_admin, password_hash, totp_secret, totp_last_step, session_version, disabled_at, created_at, last_sign_in_at, peer_id, actor_url
 FROM    principals
 WHERE   owner_id = $1
 ORDER BY username
@@ -315,6 +327,8 @@ func (q *Queries) ListAgents(ctx context.Context, ownerID *int64) ([]Principal, 
 			&i.DisabledAt,
 			&i.CreatedAt,
 			&i.LastSignInAt,
+			&i.PeerID,
+			&i.ActorUrl,
 		); err != nil {
 			return nil, err
 		}
@@ -392,7 +406,7 @@ WITH accounts AS (
         INNER JOIN  accounts    a   ON  a.membership_id = t.uploader_id
         GROUP BY a.account_id
     )
-SELECT   u.id, u.kind, u.username, u.display_name, u.email, u.owner_id, u.site_admin, u.password_hash, u.totp_secret, u.totp_last_step, u.session_version, u.disabled_at, u.created_at, u.last_sign_in_at
+SELECT   u.id, u.kind, u.username, u.display_name, u.email, u.owner_id, u.site_admin, u.password_hash, u.totp_secret, u.totp_last_step, u.session_version, u.disabled_at, u.created_at, u.last_sign_in_at, u.peer_id, u.actor_url
         ,COALESCE(projects.n, 0)::BIGINT                    AS  projects
         ,COALESCE(agents.n, 0)::BIGINT                      AS  agents
         ,COALESCE(keys.active, 0)::BIGINT                   AS  active_keys
@@ -415,6 +429,7 @@ LEFT JOIN   assigned        ON  assigned.account_id = u.id
 LEFT JOIN   commented       ON  commented.account_id = u.id
 LEFT JOIN   attached        ON  attached.account_id = u.id
 WHERE   u.kind = 'user'
+        AND u.peer_id IS NULL
 ORDER BY u.username
 `
 
@@ -459,6 +474,8 @@ func (q *Queries) ListUsers(ctx context.Context) ([]ListUsersRow, error) {
 			&i.Principal.DisabledAt,
 			&i.Principal.CreatedAt,
 			&i.Principal.LastSignInAt,
+			&i.Principal.PeerID,
+			&i.Principal.ActorUrl,
 			&i.Projects,
 			&i.Agents,
 			&i.ActiveKeys,
@@ -480,7 +497,7 @@ func (q *Queries) ListUsers(ctx context.Context) ([]ListUsersRow, error) {
 }
 
 const localAgent = `-- name: LocalAgent :one
-SELECT   a.id, a.kind, a.username, a.display_name, a.email, a.owner_id, a.site_admin, a.password_hash, a.totp_secret, a.totp_last_step, a.session_version, a.disabled_at, a.created_at, a.last_sign_in_at
+SELECT   a.id, a.kind, a.username, a.display_name, a.email, a.owner_id, a.site_admin, a.password_hash, a.totp_secret, a.totp_last_step, a.session_version, a.disabled_at, a.created_at, a.last_sign_in_at, a.peer_id, a.actor_url
         ,u.username AS  owner_username
 FROM        principals  a
 INNER JOIN  principals  u   ON  u.id = a.owner_id
@@ -517,6 +534,8 @@ func (q *Queries) LocalAgent(ctx context.Context) (LocalAgentRow, error) {
 		&i.Principal.DisabledAt,
 		&i.Principal.CreatedAt,
 		&i.Principal.LastSignInAt,
+		&i.Principal.PeerID,
+		&i.Principal.ActorUrl,
 		&i.OwnerUsername,
 	)
 	return i, err
@@ -628,6 +647,7 @@ UPDATE  principals
 SET     site_admin = $1
 WHERE   id = $2
         AND kind = 'user'
+        AND peer_id IS NULL
 `
 
 type SetSiteAdminParams struct {

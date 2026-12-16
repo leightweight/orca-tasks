@@ -50,7 +50,7 @@ func (w *Web) moveTask(rw http.ResponseWriter, r *http.Request) {
 
 	change := store.IssueChange{StatusID: &status.ID, Comment: strings.ReplaceAll(r.PostFormValue("comment"), "\r\n", "\n")}
 	if err := w.Store.UpdateIssue(r.Context(), w.Catalog, actor, row.Issue.ID, change); err != nil {
-		w.serverError(rw, r, err)
+		w.writeFailed(rw, r, page, err)
 		return
 	}
 
@@ -99,7 +99,7 @@ func (w *Web) assignTask(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := w.Store.UpdateIssue(ctx, w.Catalog, actor, row.Issue.ID, change); err != nil {
-		w.serverError(rw, r, err)
+		w.writeFailed(rw, r, page, err)
 		return
 	}
 
@@ -127,7 +127,7 @@ func (w *Web) commentOnTask(rw http.ResponseWriter, r *http.Request) {
 
 	comment, err := w.Store.AddComment(r.Context(), actor, row.Issue, body)
 	if err != nil {
-		w.serverError(rw, r, err)
+		w.writeFailed(rw, r, page+"#comment", err)
 		return
 	}
 
@@ -292,7 +292,7 @@ func (w *Web) deleteTask(rw http.ResponseWriter, r *http.Request) {
 		w.redirectError(rw, r, "/browse/"+key+"#children", key+" has child tasks. Move them to another parent or delete them first.")
 		return
 	case err != nil:
-		w.serverError(rw, r, err)
+		w.writeFailed(rw, r, "/browse/"+key, err)
 		return
 	}
 

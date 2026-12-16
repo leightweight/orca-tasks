@@ -24,6 +24,10 @@ var migrations embed.FS
 type Store struct {
 	Pool *pgxpool.Pool
 	*db.Queries
+
+	// Remote sends changes to projects whose home is another server. Without
+	// it, changes to those projects fail with ErrReplica.
+	Remote Remote
 }
 
 // Open connects to a database. It doesn't migrate it.

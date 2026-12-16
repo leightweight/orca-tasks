@@ -325,6 +325,10 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusBadRequest, unknown.Error())
 	case errors.Is(err, pgx.ErrNoRows):
 		writeError(w, http.StatusNotFound, "Not found.")
+	case errors.Is(err, store.ErrHomeUnreachable):
+		writeError(w, http.StatusServiceUnavailable, capitalize(err.Error())+".")
+	case store.IsFederationError(err):
+		writeError(w, http.StatusConflict, capitalize(err.Error())+".")
 	default:
 		s.Log.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		writeError(w, http.StatusInternalServerError, "The server failed to handle the request.")
@@ -440,4 +444,13 @@ func (s *Server) person(ctx context.Context, c *Caller, projectID int64, usernam
 	}
 
 	return &store.Person{MembershipID: membership, Username: strings.ToLower(username)}, nil
+}
+
+// capitalize upper-cases a message's first letter.
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+
+	return strings.ToUpper(s[:1]) + s[1:]
 }

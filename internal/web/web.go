@@ -24,6 +24,7 @@ import (
 
 	"github.com/leightweight/orca-tasks/internal/attachments"
 	"github.com/leightweight/orca-tasks/internal/auth"
+	"github.com/leightweight/orca-tasks/internal/federation"
 	"github.com/leightweight/orca-tasks/internal/jira"
 	"github.com/leightweight/orca-tasks/internal/store"
 	"github.com/leightweight/orca-tasks/internal/store/db"
@@ -77,6 +78,9 @@ type Web struct {
 	// ShareLinks makes and checks share link tokens. It is nil in local mode,
 	// which has no sharing, since nobody else can reach a local server.
 	ShareLinks *auth.ShareLinks
+
+	// Federation shares projects with other servers. It is nil in local mode.
+	Federation *federation.Federation
 
 	// LocalAgent makes setup also create an agent named "agent", which the local
 	// socket acts as.
@@ -205,6 +209,15 @@ func (w *Web) Register(mux *http.ServeMux) error {
 	page("POST /admin/projects/{id}/delete", w.admin(w.adminDeleteProject))
 	page("GET /admin/proxy", w.admin(w.proxy))
 
+	if w.Federation != nil {
+		page("GET /admin/federation", w.admin(w.federationAdmin))
+		page("POST /admin/federation/{action}", w.admin(w.setFederation))
+		page("POST /admin/federation/peers", w.admin(w.addPeer))
+		page("GET /admin/federation/peers/{id}/remove", w.admin(w.confirmRemovePeer))
+		page("POST /admin/federation/peers/{id}/remove", w.admin(w.removePeer))
+		page("POST /invitations/{id}/{action}", w.signedIn(w.answerInvite))
+	}
+
 	page("POST /preview", w.signedIn(w.preview))
 	page("GET /browse/{key}", w.signedIn(w.browse))
 	page("GET /browse/{key}/edit", w.signedIn(w.editTaskForm))
@@ -241,6 +254,7 @@ func origin(baseURL string) string {
 func (w *Web) parseTemplates() error {
 	funcs := template.FuncMap{
 		"join":      strings.Join,
+		"homeHost":  homeHost,
 		"hasPrefix": strings.HasPrefix,
 		"formHas":   formHas,
 		"list":      func(values ...string) []string { return values },
@@ -341,6 +355,9 @@ type view struct {
 	// Guest marks a share link's page, which links nowhere else on the server.
 	Guest bool
 
+	// Federation shows the federation administration link.
+	Federation bool
+
 	BaseURL string
 	Flash   string
 	Error   string
@@ -411,6 +428,7 @@ func (w *Web) newView(r *http.Request, title string, data any) view {
 		Title:        title,
 		Path:         r.URL.Path,
 		PasswordOnly: w.PasswordOnly,
+		Federation:   w.Federation != nil,
 		User:         currentUser(r.Context()),
 		BaseURL:      w.BaseURL,
 		Data:         data,
