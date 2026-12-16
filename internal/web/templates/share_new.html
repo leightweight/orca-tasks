@@ -4,7 +4,7 @@
 <section class="card narrow">
   <form method="post" action="{{.Data.Action}}" class="stack">
     <label>Name <input name="name" required maxlength="100" placeholder="Tyler" value="{{.Data.Form.Get "name"}}" autofocus>
-      <small data-hint>Who you're sending it to. Their comments show as this name followed by "(Guest)".</small>
+      <small data-hint>Who it's for. Their comments show with (Guest) after this name.</small>
     </label>
     <label>Expires
       <select name="expires">

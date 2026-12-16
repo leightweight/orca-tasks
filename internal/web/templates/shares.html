@@ -12,9 +12,9 @@
       <tr id="share-{{.ID}}"{{if .Expired}} class="muted"{{end}}>
         <td class="nowrap"><strong>{{.Name}}</strong><br><span class="text-light small">by {{.Creator}}</span></td>
         <td class="share-link">{{with .Link}}<div class="copy-field"><input readonly value="{{.}}" aria-label="Link"><button type="button" class="small outline" data-copy hidden>Copy</button></div>{{else}}{{if .Expired}}<span class="badge" data-variant="secondary">Expired</span>{{else}}<span class="text-light small">Only its creator and project admins can see it.</span>{{end}}{{end}}</td>
-        <td class="nowrap">{{ago .Created}}</td>
-        <td class="nowrap">{{if .LastUsed}}{{ago .LastUsed}}{{else}}Never{{end}}</td>
-        <td class="nowrap">{{if .Expires}}{{ago .Expires}}{{else}}Never{{end}}</td>
+        <td class="nowrap" data-label="Created">{{ago .Created}}</td>
+        <td class="nowrap" data-label="Last opened">{{if .LastUsed}}{{ago .LastUsed}}{{else}}Never{{end}}</td>
+        <td class="nowrap" data-label="Expires">{{if .Expires}}{{ago .Expires}}{{else}}Never{{end}}</td>
         <td class="actions">{{if .CanManage}}{{if not .Expired}}<a class="button small outline" href="/browse/{{$key}}/shares/{{.ID}}/replace">New link</a>{{end}}<a class="button small outline" data-variant="danger" href="/browse/{{$key}}/shares/{{.ID}}/revoke">Revoke</a>{{end}}</td>
       </tr>
     {{else}}

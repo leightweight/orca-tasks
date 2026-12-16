@@ -537,15 +537,57 @@ section.narrow {
   min-width: 16rem;
 }
 
+/* Sized like the small buttons beside it, in the same row. */
 .copy-field input {
   flex: 1;
   min-width: 0;
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
   font-family: var(--font-mono);
-  font-size: var(--text-7);
+  font-size: var(--text-8);
 }
 
 table.shares td {
   vertical-align: middle;
+}
+
+/* On phones each share stacks its details, so its link and buttons fit. */
+@media (max-width: 768px) {
+  table.shares thead {
+    display: none;
+  }
+
+  table.shares :is(tbody, tr, td) {
+    display: block;
+  }
+
+  table.shares tr {
+    padding-block: var(--space-3);
+    border-bottom: 1px solid var(--border);
+  }
+
+  table.shares tr:last-child {
+    border-bottom: none;
+  }
+
+  table.shares td {
+    padding: var(--space-1) 0;
+    border: none;
+    text-align: start;
+  }
+
+  table.shares td[data-label]::before {
+    content: attr(data-label) " ";
+    color: var(--muted-foreground);
+  }
+
+  table.shares td.actions {
+    padding-block-start: var(--space-2);
+  }
+
+  .copy-field {
+    min-width: 0;
+  }
 }
 
 section.danger-zone {
