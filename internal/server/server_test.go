@@ -73,7 +73,9 @@ func newSiteWith(t *testing.T, configure func(*server.Config)) *site {
 
 	listener := httptest.NewUnstartedServer(nil)
 	base := "http://" + listener.Listener.Addr().String()
-	c := &clock{now: time.Now()}
+	// Postgres keeps microseconds, so a time the tests store reads back equal
+	// to the clock's only if the clock has no nanoseconds. Linux's clock does.
+	c := &clock{now: time.Now().Truncate(time.Microsecond)}
 
 	cfg := server.Config{
 		BaseURL:               base,
