@@ -26,7 +26,7 @@ func (s *Store) AddAttachment(ctx context.Context, actor int64, issue db.Issue, 
 		}
 
 		_, err = q.InsertHistory(ctx, []db.InsertHistoryParams{{
-			ProjectID: issue.ProjectID, IssueID: issue.ID, ActorID: actor, Field: "attachment", NewValue: &a.Filename,
+			ProjectID: issue.ProjectID, IssueID: issue.ID, ActorID: &actor, Field: "attachment", NewValue: &a.Filename,
 		}})
 
 		return err
@@ -44,7 +44,7 @@ func (s *Store) RemoveAttachment(ctx context.Context, actor int64, a db.Attachme
 		}
 
 		_, err := q.InsertHistory(ctx, []db.InsertHistoryParams{{
-			ProjectID: a.ProjectID, IssueID: a.IssueID, ActorID: actor, Field: "attachment", OldValue: &a.Filename,
+			ProjectID: a.ProjectID, IssueID: a.IssueID, ActorID: &actor, Field: "attachment", OldValue: &a.Filename,
 		}})
 
 		return err

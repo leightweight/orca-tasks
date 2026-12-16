@@ -18,10 +18,10 @@ INSERT INTO comments
 VALUES
     ($1
     ,$2
-    ,$3
+    ,$3::BIGINT
     ,$4)
 RETURNING
-    id, project_id, issue_id, author_id, body, created_at, updated_at
+    id, project_id, issue_id, author_id, body, created_at, updated_at, share_id
 `
 
 type InsertCommentParams struct {
@@ -47,19 +47,22 @@ func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (C
 		&i.Body,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ShareID,
 	)
 	return i, err
 }
 
 const listComments = `-- name: ListComments :many
-SELECT   c.id, c.project_id, c.issue_id, c.author_id, c.body, c.created_at, c.updated_at
-        ,u.username                                                 AS  author_username
-        ,u.display_name                                             AS  author_name
-        ,u.email                                                    AS  author_email
-        ,(m.removed_at IS NULL AND u.disabled_at IS NULL)::BOOLEAN  AS  author_active
+SELECT   c.id, c.project_id, c.issue_id, c.author_id, c.body, c.created_at, c.updated_at, c.share_id
+        ,COALESCE(u.username, 'share:' || s.id)::TEXT                                                                                                                                   AS  author_username
+        ,COALESCE(u.display_name, s.name || ' (Guest)')::TEXT                                                                                                                           AS  author_name
+        ,COALESCE(u.email, '')::TEXT                                                                                                                                                    AS  author_email
+        ,(CASE WHEN c.share_id IS NULL THEN m.removed_at IS NULL AND u.disabled_at IS NULL ELSE s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > NOW()) END)::BOOLEAN   AS  author_active
+        ,(c.share_id IS NOT NULL)::BOOLEAN                                                                                                                                              AS  author_guest
 FROM        comments    c
-INNER JOIN  memberships m   ON  m.id = c.author_id
-INNER JOIN  principals  u   ON  u.id = m.principal_id
+LEFT JOIN   memberships m   ON  m.id = c.author_id
+LEFT JOIN   principals  u   ON  u.id = m.principal_id
+LEFT JOIN   shares      s   ON  s.id = c.share_id
 WHERE   c.issue_id = $1
 ORDER BY c.created_at
         ,c.id
@@ -71,8 +74,11 @@ type ListCommentsRow struct {
 	AuthorName     string
 	AuthorEmail    string
 	AuthorActive   bool
+	AuthorGuest    bool
 }
 
+// An issue's comments with their authors. A guest's comment has its share's
+// name, marked as a guest, and a username no account can have.
 func (q *Queries) ListComments(ctx context.Context, issueID int64) ([]ListCommentsRow, error) {
 	rows, err := q.db.Query(ctx, listComments, issueID)
 	if err != nil {
@@ -90,10 +96,12 @@ func (q *Queries) ListComments(ctx context.Context, issueID int64) ([]ListCommen
 			&i.Comment.Body,
 			&i.Comment.CreatedAt,
 			&i.Comment.UpdatedAt,
+			&i.Comment.ShareID,
 			&i.AuthorUsername,
 			&i.AuthorName,
 			&i.AuthorEmail,
 			&i.AuthorActive,
+			&i.AuthorGuest,
 		); err != nil {
 			return nil, err
 		}

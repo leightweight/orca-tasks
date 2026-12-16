@@ -88,7 +88,7 @@ func (s *Store) CreateIssue(ctx context.Context, n NewIssue) (db.Issue, error) {
 		}
 
 		_, err = q.InsertHistory(ctx, []db.InsertHistoryParams{{
-			ProjectID: issue.ProjectID, IssueID: issue.ID, ActorID: n.Reporter, Field: "created",
+			ProjectID: issue.ProjectID, IssueID: issue.ID, ActorID: &n.Reporter, Field: "created",
 		}})
 
 		return err
@@ -152,7 +152,7 @@ func (s *Store) UpdateIssue(ctx context.Context, catalog *Catalog, actor, issueI
 			}
 
 			history = append(history, db.InsertHistoryParams{
-				ProjectID: i.ProjectID, IssueID: i.ID, ActorID: actor, Field: field, OldValue: oldValue, NewValue: newValue,
+				ProjectID: i.ProjectID, IssueID: i.ID, ActorID: &actor, Field: field, OldValue: oldValue, NewValue: newValue,
 			})
 		}
 
@@ -292,7 +292,7 @@ func addComment(ctx context.Context, q *db.Queries, actor int64, issue db.Issue,
 	}
 
 	_, err = q.InsertHistory(ctx, []db.InsertHistoryParams{{
-		ProjectID: issue.ProjectID, IssueID: issue.ID, ActorID: actor, Field: "comment", NewValue: &body,
+		ProjectID: issue.ProjectID, IssueID: issue.ID, ActorID: &actor, Field: "comment", NewValue: &body,
 	}})
 
 	return comment, err

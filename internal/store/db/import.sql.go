@@ -13,7 +13,7 @@ import (
 type ImportCommentsParams struct {
 	ProjectID int64
 	IssueID   int64
-	AuthorID  int64
+	AuthorID  *int64
 	Body      string
 	CreatedAt time.Time
 	UpdatedAt time.Time

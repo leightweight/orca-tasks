@@ -112,6 +112,7 @@ func (r iteratorForInsertHistory) Values() ([]interface{}, error) {
 		r.rows[0].ProjectID,
 		r.rows[0].IssueID,
 		r.rows[0].ActorID,
+		r.rows[0].ShareID,
 		r.rows[0].Field,
 		r.rows[0].OldValue,
 		r.rows[0].NewValue,
@@ -123,5 +124,5 @@ func (r iteratorForInsertHistory) Err() error {
 }
 
 func (q *Queries) InsertHistory(ctx context.Context, arg []InsertHistoryParams) (int64, error) {
-	return q.db.CopyFrom(ctx, []string{"issue_history"}, []string{"project_id", "issue_id", "actor_id", "field", "old_value", "new_value"}, &iteratorForInsertHistory{rows: arg})
+	return q.db.CopyFrom(ctx, []string{"issue_history"}, []string{"project_id", "issue_id", "actor_id", "share_id", "field", "old_value", "new_value"}, &iteratorForInsertHistory{rows: arg})
 }

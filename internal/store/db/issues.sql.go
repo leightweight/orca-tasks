@@ -49,7 +49,8 @@ func (q *Queries) DeleteIssue(ctx context.Context, id int64) error {
 type InsertHistoryParams struct {
 	ProjectID int64
 	IssueID   int64
-	ActorID   int64
+	ActorID   *int64
+	ShareID   *int64
 	Field     string
 	OldValue  *string
 	NewValue  *string
@@ -221,7 +222,7 @@ func (q *Queries) IssueDeletion(ctx context.Context, arg IssueDeletionParams) (I
 }
 
 const listHistory = `-- name: ListHistory :many
-SELECT  id, project_id, issue_id, actor_id, field, old_value, new_value, created_at
+SELECT  id, project_id, issue_id, actor_id, field, old_value, new_value, created_at, share_id
 FROM    issue_history
 WHERE   issue_id = $1
 ORDER BY created_at
@@ -246,6 +247,7 @@ func (q *Queries) ListHistory(ctx context.Context, issueID int64) ([]IssueHistor
 			&i.OldValue,
 			&i.NewValue,
 			&i.CreatedAt,
+			&i.ShareID,
 		); err != nil {
 			return nil, err
 		}

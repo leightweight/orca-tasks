@@ -42,10 +42,11 @@ type Comment struct {
 	ID        int64
 	ProjectID int64
 	IssueID   int64
-	AuthorID  int64
+	AuthorID  *int64
 	Body      string
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	ShareID   *int64
 }
 
 type Issue struct {
@@ -69,11 +70,12 @@ type IssueHistory struct {
 	ID        int64
 	ProjectID int64
 	IssueID   int64
-	ActorID   int64
+	ActorID   *int64
 	Field     string
 	OldValue  *string
 	NewValue  *string
 	CreatedAt time.Time
+	ShareID   *int64
 }
 
 type IssueType struct {
@@ -142,6 +144,19 @@ type Session struct {
 	Token  string
 	Data   []byte
 	Expiry time.Time
+}
+
+type Share struct {
+	ID         int64
+	ProjectID  int64
+	IssueID    int64
+	CreatorID  int64
+	Name       string
+	Generation int32
+	CreatedAt  time.Time
+	ExpiresAt  *time.Time
+	RevokedAt  *time.Time
+	LastUsedAt *time.Time
 }
 
 type Status struct {

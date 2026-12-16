@@ -370,14 +370,14 @@ func (im *importer) project(ctx context.Context, p ImportProject, taken []string
 
 	for _, i := range p.Issues {
 		history = append(history, db.InsertHistoryParams{
-			ProjectID: project.ID, IssueID: byNumber[i.Number], ActorID: ownerMembership, Field: "imported",
+			ProjectID: project.ID, IssueID: byNumber[i.Number], ActorID: &ownerMembership, Field: "imported",
 		})
 
 		for _, c := range i.Comments {
 			rows = append(rows, db.ImportCommentsParams{
 				ProjectID: project.ID,
 				IssueID:   byNumber[i.Number],
-				AuthorID:  member(c.Author),
+				AuthorID:  new(member(c.Author)),
 				Body:      c.Body,
 				CreatedAt: c.Created,
 				UpdatedAt: c.Updated,

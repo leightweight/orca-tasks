@@ -107,6 +107,7 @@ INSERT INTO issue_history
     (project_id
     ,issue_id
     ,actor_id
+    ,share_id
     ,field
     ,old_value
     ,new_value)
@@ -114,6 +115,7 @@ VALUES
     (@project_id
     ,@issue_id
     ,@actor_id
+    ,@share_id
     ,@field
     ,@old_value
     ,@new_value);
