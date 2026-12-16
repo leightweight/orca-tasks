@@ -141,6 +141,10 @@ func Build(ctx context.Context, s *store.Store, cfg Config, log *slog.Logger) (*
 		MaxUpload:    cfg.MaxUpload,
 	}
 
+	if cfg.Socket == "" {
+		w.ShareLinks = box.ShareLinks()
+	}
+
 	hasUsers, err := s.HasUsers(ctx)
 	if err != nil {
 		return nil, err

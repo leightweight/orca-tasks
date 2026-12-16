@@ -74,6 +74,10 @@ type Web struct {
 	Files     *attachments.Dir
 	MaxUpload int64
 
+	// ShareLinks makes and checks share link tokens. It is nil in local mode,
+	// which has no sharing, since nobody else can reach a local server.
+	ShareLinks *auth.ShareLinks
+
 	// LocalAgent makes setup also create an agent named "agent", which the local
 	// socket acts as.
 	LocalAgent bool
@@ -211,6 +215,11 @@ func (w *Web) Register(mux *http.ServeMux) error {
 	page("POST /browse/{key}/attachments", w.signedIn(w.attachToTask))
 	page("GET /browse/{key}/delete", w.signedIn(w.confirmDeleteTask))
 	page("POST /browse/{key}/delete", w.signedIn(w.deleteTask))
+	page("GET /browse/{key}/shares", w.signedIn(w.shares))
+	page("GET /browse/{key}/shares/new", w.signedIn(w.newShareForm))
+	page("POST /browse/{key}/shares", w.signedIn(w.createShare))
+	page("GET /browse/{key}/shares/{id}/{action}", w.signedIn(w.confirmShareChange))
+	page("POST /browse/{key}/shares/{id}/{action}", w.signedIn(w.changeShare))
 
 	return nil
 }

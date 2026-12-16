@@ -1,0 +1,22 @@
+{{define "crumbs"}}<a class="crumbs" href="{{.Data.Action}}">Share links</a>{{end}}
+{{define "intro"}}<p>Whoever has the link can read the task and comment on it under this name, from any device, until it expires or you revoke it.</p>{{end}}
+{{define "content"}}
+<section class="card narrow">
+  <form method="post" action="{{.Data.Action}}" class="stack">
+    <label>Name <input name="name" required maxlength="100" placeholder="Tyler" value="{{.Data.Form.Get "name"}}" autofocus>
+      <small data-hint>Who you're sending it to. Their comments show as this name followed by "(Guest)".</small>
+    </label>
+    <label>Expires
+      <select name="expires">
+        {{$e := .Data.Form.Get "expires"}}
+        <option value="7"{{if eq $e "7"}} selected{{end}}>In 7 days</option>
+        <option value="30"{{if eq $e "30"}} selected{{end}}>In 30 days</option>
+        <option value="90"{{if eq $e "90"}} selected{{end}}>In 90 days</option>
+        <option value="365"{{if eq $e "365"}} selected{{end}}>In a year</option>
+        <option value="0"{{if eq $e "0"}} selected{{end}}>Never</option>
+      </select>
+    </label>
+    <div class="buttons"><button>Create link</button><a class="button outline" href="{{.Data.Action}}">Cancel</a></div>
+  </form>
+</section>
+{{end}}

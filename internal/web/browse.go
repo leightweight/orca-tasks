@@ -50,6 +50,9 @@ type issuePage struct {
 	Description template.HTML
 	Attachments []attachmentLink
 	Comments    []commentView
+
+	// Sharing shows the Share button, except in local mode.
+	Sharing bool
 }
 
 type issueLink struct {
@@ -172,6 +175,7 @@ func (w *Web) browse(rw http.ResponseWriter, r *http.Request) {
 		Created:     i.CreatedAt,
 		Updated:     i.UpdatedAt,
 		Description: markdown(i.Description),
+		Sharing:     w.ShareLinks != nil,
 	}
 
 	if p := w.Catalog.PriorityByID(i.PriorityID); p != nil {

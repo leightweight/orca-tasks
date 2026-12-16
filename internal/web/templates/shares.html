@@ -1,0 +1,27 @@
+{{define "crumbs"}}<a class="crumbs" href="/browse/{{.Data.Key}}">{{.Data.Key}}</a>{{end}}
+{{define "intro"}}<p>Anyone with a link can read this task and comment on it, under the name you gave the link. Give each person their own link, so you can revoke one without the others.</p>{{end}}
+{{define "actions"}}<a class="button" href="/browse/{{.Data.Key}}/shares/new">New share link</a>{{end}}
+{{define "content"}}
+{{$key := .Data.Key}}
+<section class="card">
+  <div class="table">
+  <table class="shares">
+    <thead><tr><th>Shared with</th><th>Link</th><th>Created</th><th>Last opened</th><th>Expires</th><th></th></tr></thead>
+    <tbody>
+    {{range .Data.Shares}}
+      <tr id="share-{{.ID}}"{{if .Expired}} class="muted"{{end}}>
+        <td class="nowrap"><strong>{{.Name}}</strong><br><span class="text-light small">by {{.Creator}}</span></td>
+        <td class="share-link">{{with .Link}}<div class="copy-field"><input readonly value="{{.}}" aria-label="Link"><button type="button" class="small outline" data-copy hidden>Copy</button></div>{{else}}{{if .Expired}}<span class="badge" data-variant="secondary">Expired</span>{{else}}<span class="text-light small">Only its creator and project admins can see it.</span>{{end}}{{end}}</td>
+        <td class="nowrap">{{ago .Created}}</td>
+        <td class="nowrap">{{if .LastUsed}}{{ago .LastUsed}}{{else}}Never{{end}}</td>
+        <td class="nowrap">{{if .Expires}}{{ago .Expires}}{{else}}Never{{end}}</td>
+        <td class="actions">{{if .CanManage}}{{if not .Expired}}<a class="button small outline" href="/browse/{{$key}}/shares/{{.ID}}/replace">New link</a>{{end}}<a class="button small outline" data-variant="danger" href="/browse/{{$key}}/shares/{{.ID}}/revoke">Revoke</a>{{end}}</td>
+      </tr>
+    {{else}}
+      <tr><td colspan="6" class="empty">Not shared with anyone. Make a link to let someone outside the project read and comment.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+</section>
+{{end}}

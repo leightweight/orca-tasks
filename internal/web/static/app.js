@@ -92,3 +92,31 @@ document.querySelectorAll("form[data-auto-filter]").forEach((form) => {
     if (event.target.matches("input[type=search]") && event.target.value === "") form.requestSubmit();
   });
 });
+
+// Copies a share link. A button with data-copy copies the value of the input
+// beside it. The buttons start hidden, so without this script they never show,
+// and the link can still be selected in its box.
+document.querySelectorAll("[data-copy]").forEach((button) => (button.hidden = false));
+
+document.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-copy]");
+  if (!button) return;
+
+  const input = button.parentElement.querySelector("input");
+  input.select();
+
+  try {
+    await navigator.clipboard.writeText(input.value);
+    button.textContent = "Copied";
+  } catch {
+    // The link is selected, so copying it by hand is one keystroke.
+    button.textContent = "Selected";
+  }
+
+  setTimeout(() => (button.textContent = "Copy"), 2000);
+});
+
+// Selects a whole link when its box gets focus, so it's one keystroke to copy.
+document.addEventListener("focusin", (event) => {
+  if (event.target.matches(".copy-field input")) event.target.select();
+});
