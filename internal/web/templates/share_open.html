@@ -1,0 +1,11 @@
+{{define "head"}}
+<meta http-equiv="refresh" content="0;url={{.Data.Continue}}">
+<meta property="og:site_name" content="orca-tasks">
+<meta property="og:type" content="website">
+<meta property="og:title" content="{{.Title}}">
+<meta property="og:description" content="Shared with {{.Data.Name}}">
+<meta property="og:url" content="{{.Data.URL}}">
+<meta name="robots" content="noindex">
+{{end}}
+{{define "intro"}}<p>Opening the task shared with {{.Data.Name}}.</p>{{end}}
+{{define "content"}}<p><a class="button" href="{{.Data.Continue}}">Open {{.Data.Key}}</a></p>{{end}}

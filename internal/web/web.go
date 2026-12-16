@@ -221,6 +221,10 @@ func (w *Web) Register(mux *http.ServeMux) error {
 	page("GET /browse/{key}/shares/{id}/{action}", w.signedIn(w.confirmShareChange))
 	page("POST /browse/{key}/shares/{id}/{action}", w.signedIn(w.changeShare))
 
+	if w.ShareLinks != nil {
+		w.registerGuest(mux, protect)
+	}
+
 	return nil
 }
 
@@ -333,11 +337,15 @@ type view struct {
 	// ask for.
 	PasswordOnly bool
 	User         *db.Principal
-	BaseURL      string
-	Flash        string
-	Error        string
-	Reveal       *reveal
-	Data         any
+
+	// Guest marks a share link's page, which links nowhere else on the server.
+	Guest bool
+
+	BaseURL string
+	Flash   string
+	Error   string
+	Reveal  *reveal
+	Data    any
 
 	// Projects are the signed-in user's projects, for the sidebar's project
 	// selector, and Project is the one the sidebar shows, if any.

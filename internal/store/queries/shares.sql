@@ -31,14 +31,21 @@ ORDER BY s.created_at
         ,s.id;
 
 -- name: GetShare :one
--- A share with its issue and the key its creator sees the project under, for
--- the guest page. The caller checks that the share is still valid.
+-- A share with its issue, the key its creator sees the project under, and the
+-- issue's people, for the guest page. The caller checks that the share is
+-- still valid.
 SELECT   sqlc.embed(s)
         ,sqlc.embed(i)
-        ,m.key  AS  project_key
+        ,m.key          AS  project_key
+        ,r.display_name AS  reporter_name
+        ,a.display_name AS  assignee_name
 FROM        shares      s
 INNER JOIN  issues      i   ON  i.id = s.issue_id
 INNER JOIN  memberships m   ON  m.id = s.creator_id
+INNER JOIN  memberships rm  ON  rm.id = i.reporter_id
+INNER JOIN  principals  r   ON  r.id = rm.principal_id
+LEFT JOIN   memberships am  ON  am.id = i.assignee_id
+LEFT JOIN   principals  a   ON  a.id = am.principal_id
 WHERE   s.id = @id;
 
 -- name: NewShareGeneration :one
@@ -80,8 +87,8 @@ VALUES
 RETURNING
     *;
 
--- name: AttachmentIssue :one
--- The issue an attachment belongs to, for checking a guest's share.
-SELECT  issue_id
+-- name: GetAttachment :one
+-- An attachment by ID, for checking whether a guest's share covers it.
+SELECT  *
 FROM    attachments
 WHERE   id = @id;

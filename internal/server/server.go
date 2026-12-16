@@ -167,6 +167,7 @@ func Build(ctx context.Context, s *store.Store, cfg Config, log *slog.Logger) (*
 		Limiter:       limiter,
 		ClientIP:      clientIPs.Of,
 		SessionCaller: w.SessionCaller,
+		GuestDownload: w.GuestDownload,
 		Now:           now,
 	}
 	api.SuppressCreatedDetail(cfg.SuppressCreatedDetail)

@@ -121,6 +121,7 @@ type response struct {
 	status   int
 	location string
 	body     string
+	header   http.Header
 }
 
 func (b *browser) do(request *http.Request) response {
@@ -134,7 +135,7 @@ func (b *browser) do(request *http.Request) response {
 
 	body, _ := io.ReadAll(r.Body)
 
-	return response{status: r.StatusCode, location: r.Header.Get("Location"), body: string(body)}
+	return response{status: r.StatusCode, location: r.Header.Get("Location"), body: string(body), header: r.Header}
 }
 
 func (b *browser) get(path string) response {

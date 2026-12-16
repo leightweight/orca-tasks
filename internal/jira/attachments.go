@@ -192,46 +192,83 @@ func (s *Server) deleteAttachment(w http.ResponseWriter, r *http.Request, c *Cal
 	return nil
 }
 
-// download serves an attachment's contents to an API key or a web session.
+// download serves an attachment's contents to an API key, a web session, or
+// a guest with a share link for its issue.
 func (s *Server) download(w http.ResponseWriter, r *http.Request) error {
-	// A browser sends only its session cookie. Trying it first keeps image
-	// loads from counting as failed API key checks against the address.
-	var c *Caller
-	if r.Header.Get("Authorization") == "" && s.SessionCaller != nil {
-		c = s.SessionCaller(r)
-	}
-
-	if c == nil {
-		var err error
-		if c, err = s.authenticate(r); err != nil {
-			return err
-		}
-	}
-
-	row, err := s.visibleAttachment(r, c)
+	a, err := s.downloadable(r)
 	if err != nil {
 		return err
 	}
 
-	f, err := s.Files.Open(row.Attachment.ID)
+	f, err := s.Files.Open(a.ID)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
 
 	disposition := "attachment"
-	if attachments.InlineTypes[row.Attachment.MimeType] {
+	if attachments.InlineTypes[a.MimeType] {
 		disposition = "inline"
 	}
 
 	h := w.Header()
-	h.Set("Content-Type", row.Attachment.MimeType)
-	h.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": row.Attachment.Filename}))
+	h.Set("Content-Type", a.MimeType)
+	h.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": a.Filename}))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "sandbox")
 	h.Set("Cache-Control", "private, max-age=3600")
 
-	http.ServeContent(w, r, "", row.Attachment.CreatedAt, f)
+	http.ServeContent(w, r, "", a.CreatedAt, f)
 
 	return nil
+}
+
+// downloadable finds the attachment a download asks for, if the request can
+// see it. A browser sends cookies and no Authorization header, so a session
+// or a share link's cookie is tried first. That keeps image loads from
+// counting as failed API key checks against the address.
+func (s *Server) downloadable(r *http.Request) (db.Attachment, error) {
+	if r.Header.Get("Authorization") == "" {
+		// A signed-in user who can't see the attachment may still hold a share
+		// link for its issue, and otherwise gets the session's answer.
+		var sessionErr error
+
+		if c := s.sessionCaller(r); c != nil {
+			row, err := s.visibleAttachment(r, c)
+			if err == nil {
+				return row.Attachment, nil
+			}
+
+			sessionErr = err
+		}
+
+		if s.GuestDownload != nil {
+			if attachmentID, err := strconv.ParseInt(r.PathValue("id"), 10, 64); err == nil {
+				if a, ok := s.GuestDownload(r, attachmentID); ok {
+					return a, nil
+				}
+			}
+		}
+
+		if sessionErr != nil {
+			return db.Attachment{}, sessionErr
+		}
+	}
+
+	c, err := s.authenticate(r)
+	if err != nil {
+		return db.Attachment{}, err
+	}
+
+	row, err := s.visibleAttachment(r, c)
+
+	return row.Attachment, err
+}
+
+func (s *Server) sessionCaller(r *http.Request) *Caller {
+	if s.SessionCaller == nil {
+		return nil
+	}
+
+	return s.SessionCaller(r)
 }

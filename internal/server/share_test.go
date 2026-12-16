@@ -1,12 +1,17 @@
 package server_test
 
 import (
+	"bytes"
+	"mime/multipart"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leightweight/orca-tasks/internal/server"
+	"github.com/leightweight/orca-tasks/internal/testutil"
 )
 
 var shareLinkPattern = regexpFor(`(/s/(\d+)/[A-Za-z0-9_-]{43})"`)
@@ -147,4 +152,204 @@ func TestLocalModeHasNoSharing(t *testing.T) {
 	if r := alice.post("/browse/OPS-1/shares", url.Values{"name": {"Tyler"}, "expires": {"30"}}); r.status != http.StatusNotFound {
 		t.Errorf("creating a share in local mode: status %d, want 404", r.status)
 	}
+}
+
+// attach uploads a file to a task from its page, and returns the path that
+// downloads it.
+func attach(t *testing.T, s *site, b *browser, key, name string) string {
+	t.Helper()
+
+	var body bytes.Buffer
+
+	parts := multipart.NewWriter(&body)
+
+	part, err := parts.CreateFormFile("file", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = part.Write([]byte("contents of " + name))
+	_ = parts.Close()
+
+	request, err := http.NewRequestWithContext(testutil.Context(t), "POST", s.url+"/browse/"+key+"/attachments", &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	request.Header.Set("Content-Type", parts.FormDataContentType())
+	b.expectRedirect(b.do(request), "/browse/"+key)
+
+	return find(t, regexpFor(`href="(/secure/attachment/\d+/`+name+`)"`), b.get("/browse/"+key).body)
+}
+
+func TestAGuestReadsAndComments(t *testing.T) {
+	t.Parallel()
+
+	s, alice, _ := shareSite(t)
+	createIssue(t, s, "Something the guest can't see", "To Do", nil)
+	notes := attach(t, s, alice, "OPS-1", "notes.txt")
+	secret := attach(t, s, alice, "OPS-2", "secret.txt")
+	link := createShare(t, alice, "Tyler", "7")
+	shareID := shareLinkPattern.FindStringSubmatch(`"` + link + `"`)[2]
+
+	// A chat app fetching a preview gets the task's key, summary, and the
+	// guest's name, and its fetch doesn't count as the guest opening it.
+	preview := s.browser().get(link)
+	for _, want := range []string{
+		`<meta property="og:title" content="OPS-1: Backfill the orders model">`,
+		`<meta property="og:description" content="Shared with Tyler">`,
+		`<meta property="og:url" content="` + s.url + link + `">`,
+		`<meta http-equiv="refresh" content="0;url=/shared/` + shareID + `">`,
+	} {
+		if !strings.Contains(preview.body, want) {
+			t.Errorf("the link's page has no %s: %.1500s", want, preview.body)
+		}
+	}
+
+	if used := lastUsed(t, s, shareID); used != nil {
+		t.Errorf("a preview counted as a visit at %v", used)
+	}
+
+	// The guest opens the link, then the task.
+	tyler := s.browser()
+	if r := tyler.get(link); r.status != http.StatusOK {
+		t.Fatalf("opening the link: status %d", r.status)
+	}
+
+	task := tyler.get("/shared/" + shareID)
+	if task.status != http.StatusOK || !strings.Contains(task.body, "Backfill the orders model") || !strings.Contains(task.body, ">notes.txt</a>") {
+		t.Fatalf("the guest's task page: status %d: %.3000s", task.status, task.body)
+	}
+
+	for _, leak := range []string{`href="/projects`, `href="/browse/`, "Something the guest can&#39;t see", "secret.txt"} {
+		if strings.Contains(task.body, leak) {
+			t.Errorf("the guest's page has %s: %.3000s", leak, task.body)
+		}
+	}
+
+	if task.header.Get("Referrer-Policy") != "no-referrer" {
+		t.Errorf("Referrer-Policy = %q, want no-referrer", task.header.Get("Referrer-Policy"))
+	}
+
+	// The guest downloads the task's attachments and no others.
+	if r := tyler.get(notes); r.status != http.StatusOK || r.body != "contents of notes.txt" {
+		t.Errorf("the guest downloading the task's attachment: status %d", r.status)
+	}
+
+	if r := tyler.get(secret); r.status == http.StatusOK {
+		t.Error("the guest downloaded another task's attachment")
+	}
+
+	// The guest can't reach the rest of the server.
+	tyler.expectRedirect(tyler.get("/browse/OPS-1"), "/login")
+
+	// The guest comments, and the comment shows under their name.
+	if r := tyler.post("/shared/"+shareID+"/comments", url.Values{"body": {"  "}}); r.status != http.StatusBadRequest {
+		t.Errorf("an empty comment: status %d, want 400", r.status)
+	}
+
+	tyler.expectRedirect(tyler.post("/shared/"+shareID+"/comments", url.Values{"body": {"Looks **right**."}}), "/shared/"+shareID+"#comment-")
+
+	for _, page := range []string{tyler.get("/shared/" + shareID).body, alice.get("/browse/OPS-1").body} {
+		if !strings.Contains(page, "<strong>Tyler (Guest)</strong>") || !strings.Contains(page, "<strong>right</strong>") {
+			t.Errorf("the comment doesn't show as the guest's: %.4000s", page)
+		}
+	}
+
+	if used := lastUsed(t, s, shareID); used == nil || !used.Equal(s.clock.Now()) {
+		t.Errorf("last used = %v, want the guest's visit at %v", used, s.clock.Now())
+	}
+
+	// After the link expires, neither the link nor the guest's cookie works,
+	// and the link's page says nothing about the task.
+	s.clock.mu.Lock()
+	s.clock.now = s.clock.now.Add(8 * 24 * time.Hour)
+	s.clock.mu.Unlock()
+
+	gone := s.browser().get(link)
+	if gone.status != http.StatusNotFound || strings.Contains(gone.body, "Backfill") ||
+		!strings.Contains(gone.body, `<meta property="og:title" content="orca-tasks">`) {
+		t.Errorf("an expired link: status %d: %.1500s", gone.status, gone.body)
+	}
+
+	if r := tyler.get("/shared/" + shareID); r.status != http.StatusNotFound {
+		t.Errorf("the guest's page after the link expired: status %d, want 404", r.status)
+	}
+
+	if r := tyler.get(notes); r.status == http.StatusOK {
+		t.Error("the guest downloaded an attachment after the link expired")
+	}
+}
+
+func TestReplacingOrRevokingALinkLocksTheGuestOut(t *testing.T) {
+	t.Parallel()
+
+	for _, action := range []string{"replace", "revoke"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+
+			_, alice, _ := shareSite(t)
+			link := createShare(t, alice, "Tyler", "0")
+			shareID := shareLinkPattern.FindStringSubmatch(`"` + link + `"`)[2]
+
+			tyler := alice.site.browser()
+			tyler.get(link)
+
+			if r := tyler.get("/shared/" + shareID); r.status != http.StatusOK {
+				t.Fatalf("the guest's page: status %d", r.status)
+			}
+
+			alice.expectRedirect(alice.post("/browse/OPS-1/shares/"+shareID+"/"+action, nil), "/browse/OPS-1/shares")
+
+			if r := tyler.get("/shared/" + shareID); r.status != http.StatusNotFound {
+				t.Errorf("the guest's page after %s: status %d, want 404", action, r.status)
+			}
+
+			if r := tyler.get(link); r.status != http.StatusNotFound {
+				t.Errorf("the old link after %s: status %d, want 404", action, r.status)
+			}
+		})
+	}
+}
+
+func TestAShareCookieOnlyOpensItsOwnTask(t *testing.T) {
+	t.Parallel()
+
+	s, alice, _ := shareSite(t)
+	link := createShare(t, alice, "Tyler", "30")
+	shareID := shareLinkPattern.FindStringSubmatch(`"` + link + `"`)[2]
+
+	createIssue(t, s, "Another task", "To Do", nil)
+	alice.expectRedirect(alice.post("/browse/OPS-2/shares", url.Values{"name": {"Dana"}, "expires": {"30"}}), "/browse/OPS-2/shares#share-")
+	otherID := shareLinkPattern.FindStringSubmatch(alice.get("/browse/OPS-2/shares").body)[2]
+
+	tyler := s.browser()
+	tyler.get(link)
+
+	if r := tyler.get("/shared/" + otherID); r.status != http.StatusNotFound {
+		t.Errorf("a cookie for share %s opened share %s: status %d", shareID, otherID, r.status)
+	}
+
+	// A token for one share doesn't open another.
+	forged := strings.Replace(link, "/s/"+shareID+"/", "/s/"+otherID+"/", 1)
+	if r := s.browser().get(forged); r.status != http.StatusNotFound {
+		t.Errorf("another share's token: status %d, want 404", r.status)
+	}
+}
+
+// lastUsed is when a share was last used, or nil.
+func lastUsed(t *testing.T, s *site, shareID string) *time.Time {
+	t.Helper()
+
+	id, err := strconv.ParseInt(shareID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	row, err := s.store.GetShare(testutil.Context(t), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return row.Share.LastUsedAt
 }

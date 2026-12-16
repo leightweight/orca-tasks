@@ -9,6 +9,7 @@
 <script src="/static/oat/oat.min.js" defer></script>
 <script src="/static/app.js" defer></script>
 <noscript><link rel="stylesheet" href="/static/noscript.css"></noscript>
+{{block "head" .}}{{end}}
 </head>
 <body>
 {{if .User}}
@@ -73,6 +74,11 @@
     <div class="container">{{template "page" .}}</div>
   </main>
 </div>
+{{else if .Guest}}
+<nav data-topnav>
+  <span class="brand">orca-tasks</span>
+</nav>
+<main class="container guest">{{template "page" .}}</main>
 {{else}}
 <nav data-topnav>
   <a class="brand" href="/">orca-tasks</a>

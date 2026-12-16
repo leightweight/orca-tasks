@@ -783,3 +783,8 @@ dl.fields dd {
 .task-card a.key {
   font-size: var(--text-8);
 }
+
+/* A share link's guest sees one task, with no sidebar. */
+main.guest {
+  max-width: calc(72rem + 2 * var(--container-pad));
+}

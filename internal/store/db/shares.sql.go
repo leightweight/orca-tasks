@@ -10,38 +10,57 @@ import (
 	"time"
 )
 
-const attachmentIssue = `-- name: AttachmentIssue :one
-SELECT  issue_id
+const getAttachment = `-- name: GetAttachment :one
+SELECT  id, project_id, issue_id, uploader_id, filename, mime_type, size, sha256, created_at
 FROM    attachments
 WHERE   id = $1
 `
 
-// The issue an attachment belongs to, for checking a guest's share.
-func (q *Queries) AttachmentIssue(ctx context.Context, id int64) (int64, error) {
-	row := q.db.QueryRow(ctx, attachmentIssue, id)
-	var issue_id int64
-	err := row.Scan(&issue_id)
-	return issue_id, err
+// An attachment by ID, for checking whether a guest's share covers it.
+func (q *Queries) GetAttachment(ctx context.Context, id int64) (Attachment, error) {
+	row := q.db.QueryRow(ctx, getAttachment, id)
+	var i Attachment
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.IssueID,
+		&i.UploaderID,
+		&i.Filename,
+		&i.MimeType,
+		&i.Size,
+		&i.Sha256,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const getShare = `-- name: GetShare :one
 SELECT   s.id, s.project_id, s.issue_id, s.creator_id, s.name, s.generation, s.created_at, s.expires_at, s.revoked_at, s.last_used_at
         ,i.id, i.project_id, i.number, i.summary, i.description, i.status_id, i.type_id, i.priority_id, i.reporter_id, i.assignee_id, i.labels, i.created_at, i.updated_at, i.parent_id
-        ,m.key  AS  project_key
+        ,m.key          AS  project_key
+        ,r.display_name AS  reporter_name
+        ,a.display_name AS  assignee_name
 FROM        shares      s
 INNER JOIN  issues      i   ON  i.id = s.issue_id
 INNER JOIN  memberships m   ON  m.id = s.creator_id
+INNER JOIN  memberships rm  ON  rm.id = i.reporter_id
+INNER JOIN  principals  r   ON  r.id = rm.principal_id
+LEFT JOIN   memberships am  ON  am.id = i.assignee_id
+LEFT JOIN   principals  a   ON  a.id = am.principal_id
 WHERE   s.id = $1
 `
 
 type GetShareRow struct {
-	Share      Share
-	Issue      Issue
-	ProjectKey string
+	Share        Share
+	Issue        Issue
+	ProjectKey   string
+	ReporterName string
+	AssigneeName *string
 }
 
-// A share with its issue and the key its creator sees the project under, for
-// the guest page. The caller checks that the share is still valid.
+// A share with its issue, the key its creator sees the project under, and the
+// issue's people, for the guest page. The caller checks that the share is
+// still valid.
 func (q *Queries) GetShare(ctx context.Context, id int64) (GetShareRow, error) {
 	row := q.db.QueryRow(ctx, getShare, id)
 	var i GetShareRow
@@ -71,6 +90,8 @@ func (q *Queries) GetShare(ctx context.Context, id int64) (GetShareRow, error) {
 		&i.Issue.UpdatedAt,
 		&i.Issue.ParentID,
 		&i.ProjectKey,
+		&i.ReporterName,
+		&i.AssigneeName,
 	)
 	return i, err
 }

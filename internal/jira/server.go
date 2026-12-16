@@ -90,6 +90,11 @@ type Server struct {
 	// attachment downloads accept a session, so /browse can show images.
 	SessionCaller func(*http.Request) *Caller
 
+	// GuestDownload returns an attachment when the request carries a share
+	// link's cookie for the attachment's issue, so a guest's page can show
+	// images. Only attachment downloads accept it.
+	GuestDownload func(r *http.Request, attachmentID int64) (db.Attachment, bool)
+
 	// Now is the clock JQL's relative dates use.
 	Now func() time.Time
 
