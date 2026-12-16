@@ -928,3 +928,69 @@ func TestDeletingIssues(t *testing.T) {
 		t.Errorf("deleting in a project bob can't see: status %d, want 404", status)
 	}
 }
+
+func TestGuestCommentsShowAsGuests(t *testing.T) {
+	t.Parallel()
+
+	a := newAPI(t)
+	ctx := testutil.Context(t)
+	key := a.create(a.alice, "OPS", "Backfill")
+
+	alice, err := a.store.GetPrincipalByUsername(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := a.store.VisibleIssues(ctx, db.VisibleIssuesParams{PrincipalID: alice.ID, Key: new("OPS"), Number: new(int32(1))})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("finding %s: %v", key, err)
+	}
+
+	issue := rows[0].Issue
+
+	membership, err := a.store.GetMembership(ctx, db.GetMembershipParams{ProjectID: issue.ProjectID, PrincipalID: alice.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	share, err := a.store.InsertShare(ctx, db.InsertShareParams{
+		ProjectID: issue.ProjectID, IssueID: issue.ID, CreatorID: membership.ID, Name: "Tyler", CreatedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.store.AddGuestComment(ctx, share, issue, "Looks right."); err != nil {
+		t.Fatal(err)
+	}
+
+	var comments struct {
+		Comments []struct {
+			Author struct {
+				Name        string `json:"name"`
+				DisplayName string `json:"displayName"`
+			} `json:"author"`
+		} `json:"comments"`
+	}
+
+	a.mustCall(a.bob, "GET", "/rest/api/2/issue/"+key+"/comment", "", &comments)
+
+	guest := fmt.Sprintf("share:%d", share.ID)
+	if len(comments.Comments) != 1 || comments.Comments[0].Author.Name != guest || comments.Comments[0].Author.DisplayName != "Tyler (Guest)" {
+		t.Errorf("comments = %+v, want one by %s, Tyler (Guest)", comments, guest)
+	}
+
+	if status := a.call(a.alice, "PUT", "/rest/api/2/issue/"+key+"/assignee", fmt.Sprintf(`{"name":%q}`, guest), nil); status != http.StatusBadRequest {
+		t.Errorf("assigning to a guest: status %d, want 400", status)
+	}
+
+	var people []struct {
+		Name string `json:"name"`
+	}
+
+	a.mustCall(a.alice, "GET", "/rest/api/2/user/search?username=Tyler", "", &people)
+
+	if len(people) != 0 {
+		t.Errorf("user search found %+v, want no guests", people)
+	}
+}
