@@ -183,7 +183,7 @@ SELECT  COUNT(*)
 FROM        memberships m
 INNER JOIN  principals  p   ON  p.id = m.principal_id
 WHERE   m.project_id = @project_id
-        AND m.principal_id <> @user_id  -- 🤮
+        AND m.principal_id != @user_id
         AND m.role = 'admin'
         AND m.removed_at IS NULL
         AND p.disabled_at IS NULL
