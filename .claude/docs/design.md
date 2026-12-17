@@ -476,6 +476,8 @@ Each refuses the changes the other sends, rather than answering that it has no s
 The new home finds the old home's changes by the URL it moved from, and the old home finds the new home's by the URL the new home's announcements say the project moved from.
 Only a server that can have taken the project is believed: the old home records the server it's moving a project to before it asks, and clears it when the move finishes or that server refuses outright, and it believes a split only from that server, for a project URL on it; the new home believes one only from the server the project moved from.
 So an approved server can't claim a project it was never asked to take, and the old home never downloads from a URL another server chose.
+While a move's answer may have been lost, the project can move only to that server again, which finishes the move, and while it has two homes it can't move at all, so a later move can't replace the one server whose claim counts.
+The record stays until a move to that server finishes, even if that server never got the move, since the old home can't tell the difference.
 The old home's settings show the split with "Keep {new home}'s version", and the new home's say its administrators settle it there.
 Both project's task lists tell every member the project has two homes and that changes don't reach the other until it's settled.
 Keeping the new home's version downloads it, so a failure changes nothing, then makes the old home's version a separate project, named with " (this server's copy)", with its own people and its changes since the move.

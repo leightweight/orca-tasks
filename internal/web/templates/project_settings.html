@@ -52,6 +52,7 @@
 <section class="card">
   <h2>Move</h2>
   <p>Another server can become this project's home, such as one that stays on when this one is off. It needs one of its people to be an administrator of the project, since only the home's own people manage it. This server then keeps a copy that follows it.</p>
+  {{if $.Data.Project.MovingTo}}<p>A move to <code>{{(index . 0).Host}}</code> may have finished without this server hearing, so the project can only move there again, which finishes it.</p>{{end}}
   <div class="buttons">{{range .}}<a class="button outline" href="/projects/{{$.Data.Membership.Key}}/move/{{.ID}}">Move to {{.Host}}</a>{{end}}</div>
 </section>
 {{end}}

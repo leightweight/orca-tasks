@@ -1226,12 +1226,27 @@ SET      name           = name || @suffix::TEXT
 WHERE   id = @id
         AND home_peer_id IS NULL;
 
--- name: SetMovingTo :exec
+-- name: SetMovingTo :execrows
 -- Records the server a home is about to move a project to, before it asks,
--- so it can believe that server if the project ends up with two homes.
+-- so it can believe that server if the project ends up with two homes. It
+-- changes nothing while the project has two homes, or while an earlier move
+-- to another server may have finished, since that server's claim would no
+-- longer be believed.
 UPDATE  projects
-SET     moving_to = sqlc.narg(moving_to)
-WHERE   id = @id;
+SET     moving_to = @moving_to
+WHERE   id = @id
+        AND split_peer_id IS NULL
+        AND (
+            moving_to IS NULL
+            OR  moving_to = @moving_to
+        );
+
+-- name: ClearMovingTo :exec
+-- Forgets a move that didn't happen, unless another move has taken its place.
+UPDATE  projects
+SET     moving_to = NULL
+WHERE   id = @id
+        AND moving_to = @moving_to;
 
 -- name: CarryQueuedChanges :exec
 -- Moves a replaced copy's waiting changes to the fresh copy as not delivered,

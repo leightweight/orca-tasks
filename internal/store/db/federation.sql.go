@@ -254,6 +254,24 @@ func (q *Queries) ClearLocalIdentity(ctx context.Context) error {
 	return err
 }
 
+const clearMovingTo = `-- name: ClearMovingTo :exec
+UPDATE  projects
+SET     moving_to = NULL
+WHERE   id = $1
+        AND moving_to = $2
+`
+
+type ClearMovingToParams struct {
+	ID       int64
+	MovingTo *int64
+}
+
+// Forgets a move that didn't happen, unless another move has taken its place.
+func (q *Queries) ClearMovingTo(ctx context.Context, arg ClearMovingToParams) error {
+	_, err := q.db.Exec(ctx, clearMovingTo, arg.ID, arg.MovingTo)
+	return err
+}
+
 const clearProjectSplit = `-- name: ClearProjectSplit :exec
 UPDATE  projects
 SET      split_with     = NULL
@@ -2906,10 +2924,15 @@ func (q *Queries) SetLogSeq(ctx context.Context, arg SetLogSeqParams) error {
 	return err
 }
 
-const setMovingTo = `-- name: SetMovingTo :exec
+const setMovingTo = `-- name: SetMovingTo :execrows
 UPDATE  projects
 SET     moving_to = $1
 WHERE   id = $2
+        AND split_peer_id IS NULL
+        AND (
+            moving_to IS NULL
+            OR  moving_to = $1
+        )
 `
 
 type SetMovingToParams struct {
@@ -2918,10 +2941,16 @@ type SetMovingToParams struct {
 }
 
 // Records the server a home is about to move a project to, before it asks,
-// so it can believe that server if the project ends up with two homes.
-func (q *Queries) SetMovingTo(ctx context.Context, arg SetMovingToParams) error {
-	_, err := q.db.Exec(ctx, setMovingTo, arg.MovingTo, arg.ID)
-	return err
+// so it can believe that server if the project ends up with two homes. It
+// changes nothing while the project has two homes, or while an earlier move
+// to another server may have finished, since that server's claim would no
+// longer be believed.
+func (q *Queries) SetMovingTo(ctx context.Context, arg SetMovingToParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setMovingTo, arg.MovingTo, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setProjectMirror = `-- name: SetProjectMirror :exec

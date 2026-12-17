@@ -1680,3 +1680,109 @@ func TestAForgedSplitIsIgnored(t *testing.T) {
 		t.Errorf("a forged claim shows as two homes: %.3000s", mainOf(page))
 	}
 }
+
+func TestALostMoveKeepsItsServerUntilSettled(t *testing.T) {
+	t.Parallel()
+
+	a, b, c := newSite(t), newSite(t), newSite(t)
+	aliceA, _ := signUp(t, a)
+	aliceB, _ := signUp(t, b)
+	aliceC, _ := signUp(t, c)
+
+	federate(t, map[*site]*browser{a: aliceA, b: aliceB, c: aliceC})
+
+	aliceA.expectRedirect(aliceA.post("/projects", url.Values{"key": {"OPS"}, "name": {"Operations"}}), "/projects/OPS/tasks")
+	createIssue(t, a, "Rotate the keys", "To Do", nil)
+
+	for _, join := range []struct {
+		site *site
+		who  *browser
+	}{{b, aliceB}, {c, aliceC}} {
+		invite := url.Values{"username": {"alice@" + join.site.host()}, "role": {"admin"}}
+		aliceA.expectRedirect(aliceA.post("/projects/OPS/members", invite), "/projects/OPS/members")
+		accept := find(t, regexpFor(`action="(/invitations/\d+/accept)"`), join.who.get("/projects").body)
+		join.who.expectRedirect(join.who.post(accept, nil), "/projects/OPS/tasks")
+	}
+
+	a.app.Federation.Deliver(testutil.Context(t))
+
+	ctx := testutil.Context(t)
+
+	owner, err := a.store.GetPrincipalByUsername(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home, err := a.store.GetMembershipByKey(ctx, db.GetMembershipByKeyParams{PrincipalID: owner.ID, Key: "OPS"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	peerB, err := a.store.GetPeerByHost(ctx, b.host())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	peerC, err := a.store.GetPeerByHost(ctx, c.host())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	movingTo := func() *int64 {
+		t.Helper()
+
+		project, err := a.store.GetProject(testutil.Context(t), home.Project.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return project.MovingTo
+	}
+
+	// The move to b loses its answer, so b may have the project.
+	transport := a.app.Federation.Client.Transport
+	a.app.Federation.Client.Transport = lostAnswer{next: transport}
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/move/"+strconv.FormatInt(peerB.ID, 10), nil), "/projects/OPS/settings")
+	a.app.Federation.Client.Transport = transport
+
+	// a offers only b, and refuses a move to c, which would forget b.
+	page := aliceA.get("/projects/OPS/settings").body
+	if !strings.Contains(page, "Move to "+b.host()) || strings.Contains(page, "Move to "+c.host()) || !strings.Contains(page, "may have finished") {
+		t.Errorf("a's move targets after a lost move to b: %.3000s", mainOf(page))
+	}
+
+	err = a.app.Federation.MoveProject(testutil.Context(t), home.Project, peerC.ID)
+	if err == nil || !strings.Contains(err.Error(), b.host()) {
+		t.Errorf("moving to c after a lost move to b: %v, want a refusal naming b", err)
+	}
+
+	if got := movingTo(); got == nil || *got != peerB.ID {
+		t.Fatalf("a's move to b after trying c: %v, want b", got)
+	}
+
+	// a takes a change, and the project has two homes. It can't move
+	// anywhere until that's settled.
+	aliceA.expectRedirect(aliceA.post("/browse/OPS-1/comments", url.Values{"body": {"Only on a."}}), "/browse/OPS-1#comment-")
+	a.app.Federation.Deliver(testutil.Context(t))
+
+	page = aliceA.get("/projects/OPS/settings").body
+	if !strings.Contains(page, "Two homes") || strings.Contains(page, "Move to ") {
+		t.Errorf("a's settings with two homes: %.3000s", mainOf(page))
+	}
+
+	err = a.app.Federation.MoveProject(testutil.Context(t), home.Project, peerC.ID)
+	if err == nil || !strings.Contains(err.Error(), "two homes") {
+		t.Errorf("moving to c with two homes: %v, want a refusal", err)
+	}
+
+	if got := movingTo(); got == nil || *got != peerB.ID {
+		t.Fatalf("a's move to b after trying c with two homes: %v, want b", got)
+	}
+
+	// b's claim still counts, so a can settle it.
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/split", nil), "/projects")
+
+	if page := aliceA.get("/projects").body; !strings.Contains(page, ">"+b.host()+"</span>") {
+		t.Errorf("a doesn't follow b after settling: %.3000s", mainOf(page))
+	}
+}

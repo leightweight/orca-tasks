@@ -45,35 +45,74 @@ type moveDoc struct {
 	Resync bool `json:"resync,omitempty"`
 }
 
-// MoveTargets are the servers a project can move to.
+// MoveTargets are the servers a project can move to. A project with two
+// homes moves nowhere until the split is settled, and one whose last move
+// may have finished moves only to that server again, since only that
+// server's claim to have taken it is believed.
 func (f *Federation) MoveTargets(ctx context.Context, project db.Project) ([]db.Peer, error) {
-	if project.HomePeerID != nil || project.DetachedAt != nil {
+	if project.HomePeerID != nil || project.DetachedAt != nil || project.SplitPeerID != nil {
 		return nil, nil
 	}
 
-	return f.Store.MoveTargets(ctx, project.ID)
+	targets, err := f.Store.MoveTargets(ctx, project.ID)
+	if err != nil || project.MovingTo == nil {
+		return targets, err
+	}
+
+	return slices.DeleteFunc(targets, func(p db.Peer) bool { return p.ID != *project.MovingTo }), nil
 }
 
-// moveTarget is the server a project can move to, or why it can't move
-// there.
-func (f *Federation) moveTarget(ctx context.Context, project db.Project, peerID int64) (*db.Peer, error) {
+// moveBlocked explains why a project can't move to a server now, or is nil.
+func (f *Federation) moveBlocked(ctx context.Context, project db.Project, to int64) error {
+	switch {
+	case project.SplitPeerID != nil:
+		other, err := f.Store.GetPeer(ctx, *project.SplitPeerID)
+		if err != nil {
+			return err
+		}
+
+		return fmt.Errorf("the project has two homes, this server and %s, so it can't move until an administrator here keeps %s's version", other.Host, other.Host)
+	case project.MovingTo != nil && *project.MovingTo != to:
+		other, err := f.Store.GetPeer(ctx, *project.MovingTo)
+		if err != nil {
+			return err
+		}
+
+		return fmt.Errorf("a move to %s may have finished without this server hearing, so the project can only move to %s again", other.Host, other.Host)
+	}
+
+	return nil
+}
+
+// moveTarget is the project as it is now and the server it can move to, or
+// why it can't move there.
+func (f *Federation) moveTarget(ctx context.Context, projectID, peerID int64) (db.Project, *db.Peer, error) {
+	project, err := f.Store.GetProject(ctx, projectID)
+	if err != nil {
+		return db.Project{}, nil, err
+	}
+
+	if err := f.moveBlocked(ctx, project, peerID); err != nil {
+		return db.Project{}, nil, err
+	}
+
 	targets, err := f.MoveTargets(ctx, project)
 	if err != nil {
-		return nil, err
+		return db.Project{}, nil, err
 	}
 
 	for i := range targets {
 		if targets[i].ID == peerID {
-			return &targets[i], nil
+			return project, &targets[i], nil
 		}
 	}
 
-	return nil, errors.New("the project can only move to a public server that keeps a copy for its members there")
+	return db.Project{}, nil, errors.New("the project can only move to a public server that keeps a copy for its members there")
 }
 
 // MoveProject makes another server the project's home.
 func (f *Federation) MoveProject(ctx context.Context, project db.Project, peerID int64) error {
-	to, err := f.moveTarget(ctx, project, peerID)
+	project, to, err := f.moveTarget(ctx, project.ID, peerID)
 	if err != nil {
 		return err
 	}
@@ -94,9 +133,15 @@ func (f *Federation) MoveProject(ctx context.Context, project db.Project, peerID
 	// The server this asks is the only one whose word that it took the
 	// project counts, if the answer is lost and the project ends up with two
 	// homes. This commits on its own, since the move's transaction holds the
-	// project's row.
-	if err := f.Store.SetMovingTo(ctx, db.SetMovingToParams{ID: project.ID, MovingTo: &to.ID}); err != nil {
+	// project's row. It changes nothing if another move or a split got there
+	// first.
+	recorded, err := f.Store.SetMovingTo(ctx, db.SetMovingToParams{ID: project.ID, MovingTo: &to.ID})
+	if err != nil {
 		return err
+	}
+
+	if recorded == 0 {
+		return errors.New("the project's home is changing in another way already; reload its settings to see how")
 	}
 
 	// Every replica needs every change, since the new home's log starts
@@ -196,7 +241,7 @@ func (f *Federation) MoveProject(ctx context.Context, project db.Project, peerID
 		// The new home took the project before and the two have split. The
 		// project's row is unlocked now, so the split can be recorded.
 		if !f.noticeSplit(ctx, project.ID, *to, err) && (!asked || refused) {
-			_ = f.Store.SetMovingTo(ctx, db.SetMovingToParams{ID: project.ID})
+			_ = f.Store.ClearMovingTo(ctx, db.ClearMovingToParams{ID: project.ID, MovingTo: &to.ID})
 		}
 
 		return err
