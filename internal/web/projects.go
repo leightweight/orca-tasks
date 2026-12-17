@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -212,6 +213,11 @@ type taskList struct {
 
 	// Columns are the tasks by status, for the board.
 	Columns []boardColumn
+
+	// Waiting are new tasks made here that wait for the project's home,
+	// which couldn't be reached, and Home is that server.
+	Waiting []waitingView
+	Home    string
 }
 
 // boardColumn is a status and the listed tasks in it.
@@ -326,6 +332,27 @@ func (w *Web) projectTasks(rw http.ResponseWriter, r *http.Request) {
 		Membership: row.Membership, Project: row.Project,
 		Filters: r.URL.Query(),
 		Catalog: w.Catalog,
+	}
+
+	waiting, err := w.Store.ProjectQueuedIssues(ctx, row.Project.ID)
+	if err != nil {
+		w.serverError(rw, r, err)
+		return
+	}
+
+	if len(waiting) > 0 {
+		changes := make([]db.PendingChange, 0, len(waiting))
+		authors := make(map[int64]string, len(waiting))
+
+		for _, row := range waiting {
+			changes = append(changes, row.PendingChange)
+			authors[row.PendingChange.ID] = row.AuthorName
+		}
+
+		page.Home = homeHost(row.Project)
+		page.Waiting = waitingViews(changes,
+			func(c db.PendingChange) string { return authors[c.ID] },
+			func(c db.PendingChange) bool { return c.PrincipalID != nil && *c.PrincipalID == user.ID })
 	}
 
 	issues, err := w.Store.VisibleIssues(ctx, db.VisibleIssuesParams{PrincipalID: user.ID, Key: &row.Membership.Key})
@@ -449,6 +476,36 @@ func (w *Web) projectSettings(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	w.render(rw, r, http.StatusOK, "project_settings", "Settings", page)
+}
+
+// dismissWaitingTask withdraws a new task that waits for the project's home,
+// or clears one it never took. Only its author can.
+func (w *Web) dismissWaitingTask(rw http.ResponseWriter, r *http.Request) {
+	row, ok := w.membership(rw, r)
+	if !ok {
+		return
+	}
+
+	page := "/projects/" + row.Membership.Key + "/tasks"
+
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		w.notFound(rw, r)
+		return
+	}
+
+	n, err := w.Store.DismissQueuedChange(r.Context(), db.DismissQueuedChangeParams{ID: id, PrincipalID: &currentUser(r.Context()).ID})
+	if err != nil {
+		w.serverError(rw, r, err)
+		return
+	}
+
+	if n == 0 {
+		w.redirectError(rw, r, page, "That task was already delivered or cleared.")
+		return
+	}
+
+	w.redirect(rw, r, page, "Cleared the task. It won't reach the project's home.")
 }
 
 func (w *Web) confirmFork(rw http.ResponseWriter, r *http.Request) {

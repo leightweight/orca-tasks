@@ -86,6 +86,8 @@ func decodeToken(s string) (token, error) {
 	return t, nil
 }
 
+var errTokenInvalid = forbidden("that token isn't valid; it may have been used, deleted, or expired")
+
 // ErrLocalCantInvite is a local server asked to make a token, which no other
 // server could redeem, since none can reach it.
 var ErrLocalCantInvite = errors.New("other servers can't reach a local server, so it can't make tokens; paste a token from a public server instead")
@@ -173,6 +175,17 @@ func (f *Federation) redeem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *Federation) approveRedeemer(ctx context.Context, req redeemRequest) (redeemAnswer, error) {
+	// Checking the code first means a stranger can't make this server fetch
+	// an address of their choosing.
+	usable, err := f.Store.UsableFederationToken(ctx, auth.HashToken(req.Code))
+	if err != nil {
+		return redeemAnswer{}, err
+	}
+
+	if !usable {
+		return redeemAnswer{}, errTokenInvalid
+	}
+
 	// A public server proves it has its address by serving its key there.
 	var base string
 
@@ -194,10 +207,10 @@ func (f *Federation) approveRedeemer(ctx context.Context, req redeemRequest) (re
 
 	var answer redeemAnswer
 
-	err := f.Store.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+	err = f.Store.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
 		t, err := q.LockFederationToken(ctx, auth.HashToken(req.Code))
 		if errors.Is(err, pgx.ErrNoRows) {
-			return forbidden("that token isn't valid; it may have been used, deleted, or expired")
+			return errTokenInvalid
 		}
 
 		if err != nil {
@@ -210,7 +223,7 @@ func (f *Federation) approveRedeemer(ctx context.Context, req redeemRequest) (re
 			peer, err = f.approveServer(ctx, q, base, req.PublicKey)
 		} else {
 			answer.Name = cmpOr(deref(t.Name), req.Name)
-			peer, err = f.approveLocal(ctx, q, answer.Name, req.PublicKey)
+			peer, err = f.approveLocal(ctx, q, answer.Name, req.PublicKey, t.Name != nil)
 		}
 
 		if err != nil {
@@ -252,10 +265,18 @@ func (f *Federation) approveServer(ctx context.Context, q *db.Queries, base stri
 }
 
 // approveLocal approves a local server under a name, under this server's
-// address.
-func (f *Federation) approveLocal(ctx context.Context, q *db.Queries, name string, key []byte) (db.Peer, error) {
+// address. A local server has no address to prove who it is, so taking the
+// name of one a site administrator removed, which brings back its people and
+// their projects, takes a token that names it.
+func (f *Federation) approveLocal(ctx context.Context, q *db.Queries, name string, key []byte, named bool) (db.Peer, error) {
 	if !localNamePattern.MatchString(name) {
 		return db.Peer{}, badRequest("a local server's name is lowercase letters, digits, and hyphens")
+	}
+
+	if old, err := q.GetAnyPeerByHost(ctx, name); err == nil && !named && !bytes.Equal(old.PublicKey, key) {
+		return db.Peer{}, &clientError{http.StatusConflict, "the name " + name + " belonged to another server here; ask for a token that names this one"}
+	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return db.Peer{}, err
 	}
 
 	peer, err := q.InsertPeer(ctx, db.InsertPeerParams{Kind: "local", Host: name, BaseUrl: f.base() + localPath + name, PublicKey: key})

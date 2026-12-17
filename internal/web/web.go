@@ -186,6 +186,7 @@ func (w *Web) Register(mux *http.ServeMux) error {
 	page("GET /projects/{key}/tasks", w.signedIn(w.projectTasks))
 	page("GET /projects/{key}/tasks/new", w.signedIn(w.newTaskForm))
 	page("POST /projects/{key}/tasks", w.signedIn(w.createTask))
+	page("POST /projects/{key}/waiting/{id}/dismiss", w.signedIn(w.dismissWaitingTask))
 	page("GET /projects/{key}/members", w.signedIn(w.projectMembers))
 	page("GET /projects/{key}/settings", w.signedIn(w.projectSettings))
 	page("POST /projects/{key}/key", w.signedIn(w.changeKey))

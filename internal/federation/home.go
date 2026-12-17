@@ -404,7 +404,7 @@ func (f *Federation) member(ctx context.Context, peer db.Peer, project db.Projec
 // fetching anything from the actor's server.
 func (f *Federation) knownMember(ctx context.Context, peer db.Peer, project db.Project, actor string) (db.Principal, db.Membership, error) {
 	p, err := f.Store.GetPrincipalByActor(ctx, &actor)
-	if err != nil || !under(actor, peer.BaseUrl) {
+	if err != nil || p.PeerID == nil || *p.PeerID != peer.ID {
 		return db.Principal{}, db.Membership{}, forbidden("unknown actor")
 	}
 

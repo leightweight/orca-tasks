@@ -82,6 +82,7 @@ type waitingView struct {
 	ID       int64
 	Author   string
 	Created  time.Time
+	Summary  string
 	Fields   string
 	Comment  template.HTML
 	Rejected bool
@@ -95,15 +96,15 @@ func waitingViews(changes []db.PendingChange, author func(db.PendingChange) stri
 	views := make([]waitingView, 0, len(changes))
 
 	for _, c := range changes {
-		comment, fields := federation.QueuedChange(c.Activity)
+		d := federation.DescribeQueued(c.Activity)
 
 		v := waitingView{
-			ID: c.ID, Author: author(c), Created: c.CreatedAt, Fields: strings.Join(fields, ", "),
+			ID: c.ID, Author: author(c), Created: c.CreatedAt, Summary: d.Summary, Fields: strings.Join(d.Fields, ", "),
 			Rejected: c.State == "rejected", Mine: mine(c),
 		}
 
-		if comment != "" {
-			v.Comment = markdown(comment)
+		if d.Comment != "" {
+			v.Comment = markdown(d.Comment)
 		}
 
 		if c.Reason != nil {

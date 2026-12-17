@@ -188,10 +188,16 @@ const deleteAttachmentByObjectURL = `-- name: DeleteAttachmentByObjectURL :exec
 DELETE
 FROM    attachments
 WHERE   object_url = $1
+        AND project_id = $2
 `
 
-func (q *Queries) DeleteAttachmentByObjectURL(ctx context.Context, objectUrl *string) error {
-	_, err := q.db.Exec(ctx, deleteAttachmentByObjectURL, objectUrl)
+type DeleteAttachmentByObjectURLParams struct {
+	ObjectUrl *string
+	ProjectID int64
+}
+
+func (q *Queries) DeleteAttachmentByObjectURL(ctx context.Context, arg DeleteAttachmentByObjectURLParams) error {
+	_, err := q.db.Exec(ctx, deleteAttachmentByObjectURL, arg.ObjectUrl, arg.ProjectID)
 	return err
 }
 
@@ -388,6 +394,29 @@ WHERE   id = $1
 func (q *Queries) ForkReplica(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, forkReplica, id)
 	return err
+}
+
+const getAnyPeerByHost = `-- name: GetAnyPeerByHost :one
+SELECT  id, kind, host, base_url, public_key, created_at, last_contact_at, removed_at
+FROM    peers
+WHERE   host = LOWER($1)
+`
+
+// A peer by its host, even one a site administrator removed.
+func (q *Queries) GetAnyPeerByHost(ctx context.Context, host string) (Peer, error) {
+	row := q.db.QueryRow(ctx, getAnyPeerByHost, host)
+	var i Peer
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.Host,
+		&i.BaseUrl,
+		&i.PublicKey,
+		&i.CreatedAt,
+		&i.LastContactAt,
+		&i.RemovedAt,
+	)
+	return i, err
 }
 
 const getAttachmentByID = `-- name: GetAttachmentByID :one
@@ -1540,6 +1569,59 @@ func (q *Queries) ProjectMemberships(ctx context.Context, projectID int64) ([]in
 	return items, nil
 }
 
+const projectQueuedIssues = `-- name: ProjectQueuedIssues :many
+SELECT   pc.id, pc.activity_id, pc.project_id, pc.issue_id, pc.principal_id, pc.activity, pc.state, pc.reason, pc.attempts, pc.next_attempt_at, pc.expires_at, pc.created_at, pc.share_id, pc.kind
+        ,u.display_name AS  author_name
+FROM        pending_changes pc
+INNER JOIN  principals      u   ON  u.id = pc.principal_id
+WHERE   pc.project_id = $1
+        AND pc.kind = 'issue'
+ORDER BY pc.id
+`
+
+type ProjectQueuedIssuesRow struct {
+	PendingChange PendingChange
+	AuthorName    string
+}
+
+// A project's new issues that wait for its home, or that it never took, with
+// who made each.
+func (q *Queries) ProjectQueuedIssues(ctx context.Context, projectID int64) ([]ProjectQueuedIssuesRow, error) {
+	rows, err := q.db.Query(ctx, projectQueuedIssues, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ProjectQueuedIssuesRow{}
+	for rows.Next() {
+		var i ProjectQueuedIssuesRow
+		if err := rows.Scan(
+			&i.PendingChange.ID,
+			&i.PendingChange.ActivityID,
+			&i.PendingChange.ProjectID,
+			&i.PendingChange.IssueID,
+			&i.PendingChange.PrincipalID,
+			&i.PendingChange.Activity,
+			&i.PendingChange.State,
+			&i.PendingChange.Reason,
+			&i.PendingChange.Attempts,
+			&i.PendingChange.NextAttemptAt,
+			&i.PendingChange.ExpiresAt,
+			&i.PendingChange.CreatedAt,
+			&i.PendingChange.ShareID,
+			&i.PendingChange.Kind,
+			&i.AuthorName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const queuedChanges = `-- name: QueuedChanges :many
 SELECT  id, activity_id, project_id, issue_id, principal_id, activity, state, reason, attempts, next_attempt_at, expires_at, created_at, share_id, kind
 FROM    pending_changes
@@ -2112,6 +2194,7 @@ ON CONFLICT (object_url) DO
         ,generation = excluded.generation
         ,expires_at = excluded.expires_at
         ,revoked_at = excluded.revoked_at
+    WHERE   shares.project_id = excluded.project_id
 `
 
 type ReplicaUpsertShareParams struct {
@@ -2126,7 +2209,8 @@ type ReplicaUpsertShareParams struct {
 	ObjectUrl  *string
 }
 
-// A share as the home sent it, or its new state.
+// A share as the home sent it, or its new state. A home can only change its
+// own project's shares.
 func (q *Queries) ReplicaUpsertShare(ctx context.Context, arg ReplicaUpsertShareParams) error {
 	_, err := q.db.Exec(ctx, replicaUpsertShare,
 		arg.ProjectID,
@@ -2865,6 +2949,25 @@ func (q *Queries) UpsertRemoteUser(ctx context.Context, arg UpsertRemoteUserPara
 		&i.ActorUrl,
 	)
 	return i, err
+}
+
+const usableFederationToken = `-- name: UsableFederationToken :one
+SELECT  EXISTS (
+            SELECT  1
+            FROM    federation_tokens
+            WHERE   code_hash = $1
+                    AND used_at IS NULL
+                    AND expires_at > NOW()
+        )
+`
+
+// Whether a token's code still works, before checking anything that costs a
+// request to another server.
+func (q *Queries) UsableFederationToken(ctx context.Context, codeHash []byte) (bool, error) {
+	row := q.db.QueryRow(ctx, usableFederationToken, codeHash)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const useFederationToken = `-- name: UseFederationToken :exec

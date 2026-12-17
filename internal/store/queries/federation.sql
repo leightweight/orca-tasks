@@ -500,7 +500,8 @@ RETURNING
 -- name: DeleteAttachmentByObjectURL :exec
 DELETE
 FROM    attachments
-WHERE   object_url = @object_url;
+WHERE   object_url = @object_url
+        AND project_id = @project_id;
 
 -- name: InsertInvite :one
 INSERT INTO federation_invites
@@ -751,7 +752,8 @@ WHERE   s.project_id = @project_id
 ORDER BY s.id;
 
 -- name: ReplicaUpsertShare :exec
--- A share as the home sent it, or its new state.
+-- A share as the home sent it, or its new state. A home can only change its
+-- own project's shares.
 INSERT INTO shares
     (project_id
     ,issue_id
@@ -777,7 +779,8 @@ ON CONFLICT (object_url) DO
          name       = excluded.name
         ,generation = excluded.generation
         ,expires_at = excluded.expires_at
-        ,revoked_at = excluded.revoked_at;
+        ,revoked_at = excluded.revoked_at
+    WHERE   shares.project_id = excluded.project_id;
 
 -- name: GetShareByObjectURL :one
 SELECT  *
@@ -953,3 +956,31 @@ WHERE   u.peer_id = @peer_id::BIGINT
         AND m.removed_at IS NULL
         AND p.home_peer_id IS NULL
 ON CONFLICT (project_id, peer_id) DO NOTHING;
+
+-- name: ProjectQueuedIssues :many
+-- A project's new issues that wait for its home, or that it never took, with
+-- who made each.
+SELECT   sqlc.embed(pc)
+        ,u.display_name AS  author_name
+FROM        pending_changes pc
+INNER JOIN  principals      u   ON  u.id = pc.principal_id
+WHERE   pc.project_id = @project_id
+        AND pc.kind = 'issue'
+ORDER BY pc.id;
+
+-- name: GetAnyPeerByHost :one
+-- A peer by its host, even one a site administrator removed.
+SELECT  *
+FROM    peers
+WHERE   host = LOWER(@host);
+
+-- name: UsableFederationToken :one
+-- Whether a token's code still works, before checking anything that costs a
+-- request to another server.
+SELECT  EXISTS (
+            SELECT  1
+            FROM    federation_tokens
+            WHERE   code_hash = @code_hash
+                    AND used_at IS NULL
+                    AND expires_at > NOW()
+        );

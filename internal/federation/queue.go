@@ -145,27 +145,40 @@ func capitalize(s string) string {
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 
-// QueuedChange says what a waiting change does, for showing it: a comment's
-// text, and the fields an edit changes.
-func QueuedChange(activity []byte) (comment string, fields []string) {
+// Queued is what a waiting change does, for showing it: a new issue's
+// summary, a comment's text, and the fields an edit changes.
+type Queued struct {
+	Summary string
+	Comment string
+	Fields  []string
+}
+
+// DescribeQueued says what a waiting change does.
+func DescribeQueued(activity []byte) Queued {
 	var a Activity
 	if err := json.Unmarshal(activity, &a); err != nil {
-		return "", nil
+		return Queued{}
 	}
 
-	if a.Type == "Create" {
-		var n Note
-		if json.Unmarshal(a.Object, &n) == nil {
-			return n.Content, nil
-		}
+	switch a.Type {
+	case "Offer":
+		var t Ticket
+		_ = json.Unmarshal(a.Object, &t)
 
-		return "", nil
+		return Queued{Summary: t.Summary}
+	case "Create":
+		var n Note
+		_ = json.Unmarshal(a.Object, &n)
+
+		return Queued{Comment: n.Content}
 	}
 
 	var e Edit
 	if json.Unmarshal(a.Object, &e) != nil {
-		return "", nil
+		return Queued{}
 	}
+
+	q := Queued{Comment: e.Comment}
 
 	for _, f := range []struct {
 		name string
@@ -181,9 +194,9 @@ func QueuedChange(activity []byte) (comment string, fields []string) {
 		{"labels", len(e.AddLabels) > 0 || len(e.RemoveLabels) > 0},
 	} {
 		if f.set {
-			fields = append(fields, f.name)
+			q.Fields = append(q.Fields, f.name)
 		}
 	}
 
-	return e.Comment, fields
+	return q
 }

@@ -592,7 +592,7 @@ func (a *applier) comment(ctx context.Context, n *Note) (bool, error) {
 	)
 
 	if author == nil && n.Share != "" {
-		if s, err := a.q.GetShareByObjectURL(ctx, &n.Share); err == nil {
+		if s, err := a.q.GetShareByObjectURL(ctx, &n.Share); err == nil && s.ProjectID == a.project.ID {
 			share = &s.ID
 		}
 	}
@@ -613,6 +613,13 @@ func (a *applier) comment(ctx context.Context, n *Note) (bool, error) {
 }
 
 func (a *applier) attachment(ctx context.Context, d *Document) error {
+	// This server downloads the file from the attachment's URL, so it must
+	// be the home's.
+	if !strings.HasPrefix(d.ID, homeBase(a.project)+"/federation/attachments/") {
+		a.f.Log.Warn("skipping an attachment that isn't on the project's home", "project", a.project.ID, "attachment", d.ID)
+		return nil
+	}
+
 	issue, err := a.issue(ctx, d.Number)
 	if err != nil {
 		return err
@@ -770,7 +777,7 @@ func (a *applier) entry(ctx context.Context, e Entry) error {
 			return errors.New("a removed attachment has no document")
 		}
 
-		return a.q.DeleteAttachmentByObjectURL(ctx, &e.Attachment.ID)
+		return a.q.DeleteAttachmentByObjectURL(ctx, db.DeleteAttachmentByObjectURLParams{ObjectUrl: &e.Attachment.ID, ProjectID: a.project.ID})
 
 	case store.EventMemberJoined:
 		if e.Member == nil {

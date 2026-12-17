@@ -94,6 +94,11 @@ func (f *Federation) base() string { return f.identity.Load().base }
 // hostURL is, on a local server, the public server it connected to.
 func (f *Federation) hostURL() string { return f.identity.Load().hostURL }
 
+// noRedirects keeps requests to other servers at the URL they were sent to.
+// A server answers at its own address, so a redirect could only send this
+// one somewhere it didn't mean to go.
+func noRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 // ErrDisabled is a federation request to a server whose site administrators
 // haven't turned federation on.
 var ErrDisabled = errors.New("federation is turned off on this server")
@@ -110,7 +115,7 @@ func New(ctx context.Context, s *store.Store, box *auth.SecretBox, baseURL strin
 		BaseURL:   strings.TrimRight(baseURL, "/"),
 		Log:       log,
 		Now:       now,
-		Client:    &http.Client{Timeout: RequestTimeout},
+		Client:    &http.Client{Timeout: RequestTimeout, CheckRedirect: noRedirects},
 		wake:      make(chan struct{}, 1),
 		reconnect: make(chan struct{}, 1),
 	}

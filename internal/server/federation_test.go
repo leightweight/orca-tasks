@@ -1,14 +1,19 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -763,6 +768,17 @@ func TestChangesWaitWhileTheHomeIsUnreachable(t *testing.T) {
 		t.Fatalf("the replica doesn't show the waiting changes: %.4000s", page)
 	}
 
+	// A new task waits too, without a key.
+	form := aliceB.get("/projects/OPS/tasks/new").body
+	status := find(t, regexpFor(`<option value="(\d+)"[^>]*>To Do<`), form)
+	task := find(t, regexpFor(`<option value="(\d+)"[^>]*>Task<`), form)
+	newTask := url.Values{"summary": {"Check the backups"}, "status": {status}, "type": {task}}
+	aliceB.expectRedirect(aliceB.post("/projects/OPS/tasks", newTask), "/projects/OPS/tasks#waiting")
+
+	if page := aliceB.get("/projects/OPS/tasks").body; !strings.Contains(page, "Check the backups") || !strings.Contains(page, "a new task, which gets its key") {
+		t.Errorf("the task list doesn't show the waiting task: %.4000s", page)
+	}
+
 	// The home doesn't have them yet.
 	if page := aliceA.get("/browse/OPS-1").body; strings.Contains(page, "Written on the train.") {
 		t.Errorf("the home has the comment while it couldn't be reached: %.3000s", page)
@@ -775,6 +791,15 @@ func TestChangesWaitWhileTheHomeIsUnreachable(t *testing.T) {
 
 	b.app.Federation.Client.Transport = transport
 	b.app.Federation.SendQueued(testutil.Context(t))
+
+	// The waiting task got its number from the home.
+	if page := aliceB.get("/browse/OPS-2").body; !strings.Contains(page, "Check the backups") {
+		t.Errorf("the waiting task didn't become OPS-2: %.3000s", page)
+	}
+
+	if page := aliceB.get("/projects/OPS/tasks").body; strings.Contains(page, "a new task, which gets its key") {
+		t.Errorf("the delivered task still shows as waiting: %.4000s", page)
+	}
 
 	// The comments reached the home, and the stale edit didn't.
 	for name, page := range map[string]string{"home": aliceA.get("/browse/OPS-1").body, "replica": aliceB.get("/browse/OPS-1").body} {
@@ -936,5 +961,88 @@ func TestReconnectingResumesSharedProjects(t *testing.T) {
 
 	if page := aliceB.get("/browse/OPS-1").body; !strings.Contains(page, "Back in touch.") {
 		t.Errorf("the copy didn't get the home's comment after reconnecting: %.3000s", page)
+	}
+}
+
+// redeemDirectly posts a redemption to a server's /federation/redeem, as a
+// server that isn't playing by the rules might.
+func redeemDirectly(t *testing.T, s *site, body map[string]any) int {
+	t.Helper()
+
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req, err := http.NewRequestWithContext(testutil.Context(t), http.MethodPost, s.url+"/federation/redeem", bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := testutil.Client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = res.Body.Close()
+
+	return res.StatusCode
+}
+
+func TestRedeemingABadCodeFetchesNothing(t *testing.T) {
+	t.Parallel()
+
+	a := newSite(t)
+	aliceA, _ := signUp(t, a)
+	makeToken(t, aliceA, "")
+
+	var hits atomic.Int32
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(target.Close)
+
+	status := redeemDirectly(t, a, map[string]any{"code": "not-a-code", "publicKey": make([]byte, 32), "baseUrl": target.URL})
+	if status != http.StatusForbidden || hits.Load() != 0 {
+		t.Errorf("a bad code: status %d, %d requests to the address it named; want 403 and none", status, hits.Load())
+	}
+}
+
+func TestAnUnnamedTokenCantTakeOverARemovedLocalServer(t *testing.T) {
+	t.Parallel()
+
+	a := newSite(t)
+	laptop := newSiteWith(t, func(cfg *server.Config) { cfg.Socket = "/nonexistent/agent.sock" })
+	aliceA, _ := signUp(t, a)
+	alice, _ := signUp(t, laptop)
+
+	connectLocal(t, a, laptop, aliceA, alice)
+
+	removeLink := find(t, regexpFor(`href="(/admin/federation/peers/\d+/remove)"`), aliceA.get("/admin/federation").body)
+	aliceA.expectRedirect(aliceA.post(removeLink, nil), "/admin/federation")
+
+	// Someone else redeems a token with no name, asking for the laptop's.
+	token := strings.TrimPrefix(makeToken(t, aliceA, ""), federation.Prefix)
+
+	data, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var fields struct {
+		Code string `json:"code"`
+	}
+
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+
+	key := make([]byte, 32)
+	key[0] = 1
+
+	if status := redeemDirectly(t, a, map[string]any{"code": fields.Code, "publicKey": key, "name": "dans-laptop"}); status != http.StatusConflict {
+		t.Errorf("taking over a removed local server's name: status %d, want 409", status)
 	}
 }

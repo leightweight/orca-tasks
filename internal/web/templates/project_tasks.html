@@ -3,6 +3,7 @@
 {{define "content"}}
 {{$d := .Data}}
 {{$f := .Data.Filters}}
+{{with .Data.Waiting}}<section class="card">{{template "waiting" dict "Changes" . "Home" $d.Home "Action" (print "/projects/" $d.Membership.Key "/waiting/")}}</section>{{end}}
 <section class="card">
   <header class="card-header">
     <div class="hstack gap-2">

@@ -302,6 +302,7 @@ The first server keeps only the code's hash, and the code works once, within a w
 
 The second server fetches the first one's Ed25519 public key from `/federation/actor`, which is the one federation route that answers without a signature, and refuses to go on unless it matches the fingerprint.
 It then redeems the code at `POST /federation/redeem` with its own public key and its base URL.
+The first server checks the code before anything else, so a stranger can't make it fetch an address of their choosing.
 The first server fetches the key at that base URL and refuses unless it is the same key, which shows the second server controls the address, then approves it.
 The second server approves the first in turn, so the two can't end up approved on only one side.
 A server already approved with the same key stays approved, and one approved with another key has to be removed first.
@@ -313,8 +314,10 @@ Each server makes its key pair the first time it starts, and keeps the private k
 Every request between servers carries an RFC 9421 signature, made with `yaronf/httpsign`, over the method, the body's digest, and an `Orca-Tasks-Target` header with the full URL the sender meant.
 The receiver checks that header against its own base URL, since a proxy can change the host and scheme it sees, so a request signed for one server can't be replayed at another.
 Signatures expire after five minutes.
+Requests to other servers don't follow redirects, since a server answers at its own address.
 Every route but the server's actor needs a signed request from an approved server, so a stranger can't look up users or read projects, and they all answer 404 while federation is off.
 A server speaks only for its own users: an activity's actor and ID must be under the base URL of the server that signed it.
+A replica applies the home's changes only to the project they're for: a share's or an attachment's URL must be under the home's, and changes to shares, attachments, and guests' comments find them within the project.
 A server's key ID is its actor URL, and the receiver finds the peer by the base URL in front of `/federation/actor`.
 
 ### Local servers
@@ -323,6 +326,7 @@ A server in [local mode](#local-mode) listens only on 127.0.0.1, so it federates
 A local server can't make tokens, since no server could reach it to redeem one.
 It redeems a token like any server, but with no base URL, and the public server knows it by a name: the one in the token, if its site administrator chose one, such as `dans-laptop`, or else the one the local server suggests, which is its machine's host name.
 The public server answers with the name, which the local server keeps for good.
+A local server has no address to prove who it is, so taking the name of one a site administrator removed, which brings back its people and their projects, takes a token that names it.
 Its users are then `name@dans-laptop` on the public server, and its actors and objects live under `{public server}/federation/local/dans-laptop`.
 Checks that an actor belongs to a server compare URL prefixes, so the public server never takes a local server's actors for its own, and a local server can't speak for the public server's users.
 
@@ -384,16 +388,17 @@ The home checks the actor's membership and role, applies the change under the sa
 The replica applies them before the request returns, so the person sees their change at once, and a new issue gets its number from the home.
 A home that doesn't answer within five seconds fails the change through the API with HTTP 503, and nothing is queued, so a caller like Orca never holds a key for an issue that doesn't exist yet.
 
-In the web interface, a comment, a guest's comment, or an edit to an issue made while the home can't be reached waits on the replica instead.
+In the web interface, a new issue, a comment, a guest's comment, or an edit to an issue made while the home can't be reached waits on the replica instead.
 The replica doesn't apply it to its copy.
 The issue's page lists it under "Changes for" the home, as waiting, and the guest page lists a guest's own.
+A new issue has no number, and so no key, until the home gives it one, so it waits in a list at the top of the project's task list instead.
 The delivery loop sends a project's waiting changes in the order they were made, stopping at the first one the home still can't take, and tries again after 30 seconds, doubling up to 15 minutes.
 They go at once when the home is evidently back: a local server reconnects, or the home sends the replica changes.
 The home applies each like any change and answers with the entries the replica is missing, and the replica applies them.
 A home that already applied a change, because the replica never heard its answer, finds it in its log by the activity ID and doesn't apply it twice.
 A change the home refuses, such as an edit to text someone changed meanwhile, or one that waited a week, stays listed as not delivered with why, until its author clears it.
 Its author can also withdraw one that is still waiting.
-Creating or deleting an issue, attachments, and shares still need the home.
+Deleting an issue, attachments, and shares still need the home.
 
 An edit to a summary or description carries the text it replaced.
 If the home's text has changed since, the home refuses the edit, the replica shows "Someone changed this text since you started editing it", and the replica has the newer text once it applies the answer.
@@ -992,7 +997,7 @@ Renovate opens dependency updates weekly.
 - Watchers, issue links other than parents, and editing or deleting comments.
 - Saved filters.
 - Translating JQL to SQL.
-- The rest of [the federation proposal](federation.md): moving a project, and pending issues on a mirror.
+- The rest of [the federation proposal](federation.md): moving a project.
 
 ## Open risks
 

@@ -254,7 +254,7 @@ func (w *Web) createTask(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	created, err := w.Store.CreateIssue(ctx, store.NewIssue{
+	created, err := w.Store.CreateIssue(store.WithQueue(ctx), store.NewIssue{
 		ProjectID:   row.Project.ID,
 		Summary:     fields.Summary,
 		Description: fields.Description,
@@ -266,6 +266,13 @@ func (w *Web) createTask(rw http.ResponseWriter, r *http.Request) {
 		Parent:      fields.Parent,
 		Labels:      fields.Labels,
 	})
+	if errors.Is(err, store.ErrQueued) {
+		w.redirect(rw, r, "/projects/"+row.Membership.Key+"/tasks#waiting",
+			"The project's home server can't be reached right now, so the task is waiting here. It gets its key when it reaches the home.")
+
+		return
+	}
+
 	if store.IsFederationError(err) {
 		w.renderTaskForm(rw, r, http.StatusConflict, row.Membership.Key, "New task", capitalize(err.Error())+".", form)
 		return

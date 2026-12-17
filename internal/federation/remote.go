@@ -107,7 +107,7 @@ func (f *Federation) postChange(ctx context.Context, project db.Project, a Activ
 // for showing it while it waits.
 type queued struct {
 	kind      string
-	issueID   int64
+	issueID   *int64
 	principal *int64
 	share     *int64
 }
@@ -121,13 +121,19 @@ func (f *Federation) postOrQueue(ctx context.Context, project db.Project, a Acti
 		return err
 	}
 
+	return f.queue(ctx, project, a, q)
+}
+
+// queue keeps a change to send when the home answers, and returns
+// ErrQueued.
+func (f *Federation) queue(ctx context.Context, project db.Project, a Activity, q queued) error {
 	data, err := json.Marshal(a)
 	if err != nil {
 		return err
 	}
 
 	if _, err := f.Store.InsertPendingChange(ctx, db.InsertPendingChangeParams{
-		ActivityID: a.ID, ProjectID: project.ID, IssueID: &q.issueID, PrincipalID: q.principal, ShareID: q.share,
+		ActivityID: a.ID, ProjectID: project.ID, IssueID: q.issueID, PrincipalID: q.principal, ShareID: q.share,
 		Kind: q.kind, Activity: data, ExpiresAt: f.Now().Add(queueLifetime),
 	}); err != nil {
 		return err
@@ -202,7 +208,17 @@ func (f *Federation) CreateIssue(ctx context.Context, project db.Project, n stor
 		t.Parent = &n.Parent.Number
 	}
 
-	answer, err := f.send(ctx, project, n.Reporter, "Offer", t)
+	a, principal, err := f.memberActivity(ctx, project, n.Reporter, "Offer", t)
+	if err != nil {
+		return db.Issue{}, err
+	}
+
+	// A new issue that waits has no number until the home gives it one.
+	answer, err := f.postChange(ctx, project, a)
+	if errors.Is(err, store.ErrHomeUnreachable) && store.QueueAllowed(ctx) {
+		return db.Issue{}, f.queue(ctx, project, a, queued{kind: "issue", principal: &principal.ID})
+	}
+
 	if err != nil {
 		return db.Issue{}, err
 	}
@@ -278,7 +294,7 @@ func (f *Federation) UpdateIssue(ctx context.Context, project db.Project, actor 
 		return err
 	}
 
-	return f.postOrQueue(ctx, project, a, queued{kind: "edit", issueID: issue.ID, principal: &principal.ID})
+	return f.postOrQueue(ctx, project, a, queued{kind: "edit", issueID: &issue.ID, principal: &principal.ID})
 }
 
 // AddComment sends a comment to the project's home. The comment's URL is on
@@ -291,7 +307,7 @@ func (f *Federation) AddComment(ctx context.Context, project db.Project, actor i
 		return db.Comment{}, err
 	}
 
-	if err := f.postOrQueue(ctx, project, a, queued{kind: "comment", issueID: issue.ID, principal: &principal.ID}); err != nil {
+	if err := f.postOrQueue(ctx, project, a, queued{kind: "comment", issueID: &issue.ID, principal: &principal.ID}); err != nil {
 		return db.Comment{}, err
 	}
 

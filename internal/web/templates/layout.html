@@ -117,6 +117,7 @@
   {{range .Changes}}<article class="comment waiting-change">
     <header><strong>{{.Author}}</strong> · {{ago .Created}} {{if .Rejected}}<span class="badge" data-variant="danger">not delivered</span>{{else}}<span class="badge" data-variant="warning">waiting</span>{{end}}
       {{if .Mine}}<form method="post" action="{{$action}}{{.ID}}/dismiss"><button class="small outline">{{if .Rejected}}Clear{{else}}Withdraw{{end}}</button></form>{{end}}</header>
+    {{with .Summary}}<p><strong>{{.}}</strong> <span class="text-light small">· a new task, which gets its key from the home</span></p>{{end}}
     {{with .Fields}}<p class="text-light small">Changes the {{.}}.</p>{{end}}
     {{with .Comment}}<div class="markdown">{{.}}</div>{{end}}
     {{with .Reason}}<p class="text-light small">{{.}}</p>{{end}}

@@ -205,6 +205,11 @@ func (f *Federation) guestComment(ctx context.Context, peer db.Peer, project db.
 
 // share applies a share the home sent.
 func (a *applier) share(ctx context.Context, d *ShareDoc) error {
+	if !under(d.ID, homeBase(a.project)+"/federation/shares") {
+		a.f.Log.Warn("skipping a share that isn't on the project's home", "project", a.project.ID, "share", d.ID)
+		return nil
+	}
+
 	issue, err := a.issue(ctx, d.Number)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -269,7 +274,7 @@ func (f *Federation) AddGuestComment(ctx context.Context, project db.Project, sh
 		return db.Comment{}, err
 	}
 
-	if err := f.postOrQueue(ctx, project, a, queued{kind: "comment", issueID: issue.ID, share: &share.ID}); err != nil {
+	if err := f.postOrQueue(ctx, project, a, queued{kind: "comment", issueID: &issue.ID, share: &share.ID}); err != nil {
 		return db.Comment{}, err
 	}
 

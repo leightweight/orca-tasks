@@ -757,6 +757,11 @@ dl.fields + form {
   padding-block-start: var(--space-4);
 }
 
+.card > .waiting:first-child {
+  border-top: none;
+  padding-block-start: 0;
+}
+
 .waiting h3 {
   font-size: var(--text-6);
   margin-block-end: var(--space-1);
