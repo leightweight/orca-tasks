@@ -99,7 +99,7 @@ func (f *Federation) inbox(r *http.Request, peer db.Peer, body []byte) (int, any
 		}
 
 		return f.change(ctx, peer, a)
-	case "Offer", "Update", "Create", "Remove":
+	case "Offer", "Update", "Create", "Remove", "Leave":
 		return f.change(ctx, peer, a)
 	case "Host", "Unhost":
 		return f.receiveHosting(ctx, peer, a)

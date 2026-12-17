@@ -169,6 +169,21 @@ func addMember(ctx context.Context, q *db.Queries, project db.Project, userID in
 // RemoveMember removes a user and their agents from a project. Everything that
 // references their memberships stays. It refuses to remove the last
 // administrator with ErrLastAdmin.
+// LeaveProject is a user leaving a project. On a replica it goes to the
+// home, which keeps the project's last administrator from leaving.
+func (s *Store) LeaveProject(ctx context.Context, projectID, userID int64) error {
+	project, err := s.remoteHome(ctx, projectID)
+	if err != nil {
+		return err
+	}
+
+	if project != nil {
+		return s.Remote.Leave(ctx, *project, userID)
+	}
+
+	return s.RemoveMember(ctx, projectID, userID)
+}
+
 func (s *Store) RemoveMember(ctx context.Context, projectID, userID int64) error {
 	if err := s.localHome(ctx, projectID); err != nil {
 		return err

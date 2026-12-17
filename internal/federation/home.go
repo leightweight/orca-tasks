@@ -478,6 +478,8 @@ func (f *Federation) change(ctx context.Context, peer db.Peer, a Activity) (int,
 			err = f.deleteIssue(ctx, project, principal, a)
 		case a.Type == "Remove":
 			err = f.removeAttachment(ctx, project, principal, membership, a)
+		case a.Type == "Leave":
+			err = f.Store.RemoveMember(ctx, project.ID, principal.ID)
 		}
 	}
 
@@ -519,6 +521,8 @@ func rejection(err error) (string, bool) {
 		return codeReporter, true
 	case errors.Is(err, store.ErrHasChildren):
 		return codeChildren, true
+	case errors.Is(err, store.ErrLastAdmin):
+		return codeLastAdmin, true
 	case errors.As(err, &unknown), errors.As(err, &refused):
 		return "", true
 	}

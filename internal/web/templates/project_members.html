@@ -25,7 +25,7 @@
         <td class="actions">
           {{if $last}}
           <span class="text-light small">Only administrator</span>
-          {{else if or $admin (and (eq .Principal.ID $.User.ID) (not $.Data.Home))}}
+          {{else if or $admin (eq .Principal.ID $.User.ID)}}
           <a class="button small outline" data-variant="danger" href="/projects/{{$.Data.Membership.Key}}/members/{{.Principal.Username}}/remove">{{if eq .Principal.ID $.User.ID}}Leave{{else}}Remove{{end}}</a>
           {{end}}
         </td>

@@ -606,11 +606,19 @@ func (w *Web) changeMember(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A replica's members are managed on its home, except for leaving.
+	if store.IsReplica(row.Project) && !leaving {
+		w.notFound(rw, r)
+		return
+	}
+
 	switch r.PathValue("action") {
 	case "remove":
-		err = w.Store.RemoveMember(ctx, row.Project.ID, user.ID)
 		if self {
+			err = w.Store.LeaveProject(ctx, row.Project.ID, user.ID)
 			back = "/projects"
+		} else {
+			err = w.Store.RemoveMember(ctx, row.Project.ID, user.ID)
 		}
 	case "role":
 		role := store.RoleMember
@@ -630,7 +638,12 @@ func (w *Web) changeMember(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
-		w.serverError(rw, r, err)
+		w.writeFailed(rw, r, "/projects/"+row.Membership.Key+"/members", err)
+		return
+	}
+
+	if leaving {
+		w.redirect(rw, r, back, "Left "+row.Project.Name+".")
 		return
 	}
 

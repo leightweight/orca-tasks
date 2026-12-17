@@ -110,8 +110,13 @@ func (w *Web) confirmRemoveMember(rw http.ResponseWriter, r *http.Request) {
 	back := "/projects/" + row.Membership.Key + "/members"
 
 	if user.ID == me.ID {
+		detail := "You and your agents lose access to its issues. Your issues and comments stay, and an administrator can add you back."
+		if home := homeHost(row.Project); home != "" {
+			detail += " Its home is " + home + ", so leaving needs it to be reachable. If nobody else here is a member, this server deletes its copy."
+		}
+
 		w.confirm(rw, r, "Leave "+row.Project.Name+"?", confirmPage{
-			Detail: "You and your agents lose access to its issues. Your issues and comments stay, and an administrator can add you back.",
+			Detail: detail,
 			Button: "Leave project",
 			Cancel: back,
 		})

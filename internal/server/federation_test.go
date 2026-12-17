@@ -783,3 +783,50 @@ func TestChangesWaitWhileTheHomeIsUnreachable(t *testing.T) {
 	}
 
 }
+
+func TestLeavingFromAReplica(t *testing.T) {
+	t.Parallel()
+
+	a, b, aliceA, aliceB := sharedProject(t)
+	remote := "alice@" + b.host()
+
+	page := aliceB.get("/projects/OPS/members").body
+	if !strings.Contains(page, `href="/projects/OPS/members/alice/remove">Leave</a>`) {
+		t.Fatalf("the replica's members page doesn't offer to leave: %.3000s", page)
+	}
+
+	if page := aliceB.get("/projects/OPS/members/alice/remove").body; !strings.Contains(page, "this server deletes its copy") {
+		t.Errorf("the confirmation doesn't say the copy goes: %.3000s", page)
+	}
+
+	// A replica's member can't remove anyone but themselves.
+	if r := aliceB.post("/projects/OPS/members/"+url.PathEscape("alice@"+a.host())+"/remove", nil); r.status != http.StatusNotFound {
+		t.Errorf("removing someone else on a replica: status %d, want 404", r.status)
+	}
+
+	aliceB.expectRedirect(aliceB.post("/projects/OPS/members/alice/remove", nil), "/projects")
+
+	if page := aliceA.get("/projects/OPS/members").body; strings.Contains(page, remote) {
+		t.Errorf("the home still lists the member who left: %.3000s", page)
+	}
+
+	if page := aliceB.get("/projects").body; strings.Contains(page, `href="/projects/OPS/`) {
+		t.Errorf("the replica still lists the project: %.3000s", page)
+	}
+
+	owner, err := a.store.GetPrincipalByUsername(testutil.Context(t), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home, err := a.store.GetMembershipByKey(testutil.Context(t), db.GetMembershipByKeyParams{PrincipalID: owner.ID, Key: "OPS"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	homeURL := a.app.Federation.ProjectActor(home.Project.ID)
+
+	if _, err := b.store.GetProjectByHomeURL(testutil.Context(t), &homeURL); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("the replica kept a copy nobody here can see: %v", err)
+	}
+}

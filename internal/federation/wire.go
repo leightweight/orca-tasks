@@ -190,10 +190,11 @@ type Answer struct {
 
 // Answer codes, for rejections the replica turns back into store errors.
 const (
-	codeStale    = "stale"
-	codeCycle    = "cycle"
-	codeReporter = "reporter"
-	codeChildren = "children"
+	codeStale     = "stale"
+	codeCycle     = "cycle"
+	codeReporter  = "reporter"
+	codeChildren  = "children"
+	codeLastAdmin = "lastAdmin"
 )
 
 // people turns memberships into the people behind them, looking each one up

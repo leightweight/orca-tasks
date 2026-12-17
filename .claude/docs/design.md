@@ -422,7 +422,13 @@ If the home can't be reached, the guest's comment isn't saved, and the guest pag
 
 ### Leaving and deleting
 
-When the last of a server's members leaves a project, the home stops sending it changes, and its copy stays read-only.
+A member of a replica leaves from the replica's members page, which sends a `Leave` to the home.
+The home removes them under the same rules as its own members, so the project's last administrator can't leave, and the replica applies the change from its answer.
+Leaving needs the home to be reachable.
+Once nobody on the replica's server is a member, the replica deletes its copy, since nobody there could see it, unless it is a mirror.
+A replica's administrators manage other members on the home, so its members page offers only leaving.
+
+When the home removes the last of a server's members, the home stops sending it changes, and its copy stays read-only.
 Deleting a project on its home tells its replicas, which keep their copies read-only too.
 
 ## Accounts
@@ -973,7 +979,7 @@ Renovate opens dependency updates weekly.
 - Watchers, issue links other than parents, and editing or deleting comments.
 - Saved filters.
 - Translating JQL to SQL.
-- The rest of [the federation proposal](federation.md): leaving a project from a replica, and moving or forking a project.
+- The rest of [the federation proposal](federation.md): moving or forking a project, and pending issues on a mirror.
 
 ## Open risks
 

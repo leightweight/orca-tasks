@@ -216,6 +216,7 @@ type Remote interface {
 	CreateShare(ctx context.Context, project db.Project, issue db.Issue, p db.InsertShareParams) (db.Share, error)
 	ChangeShare(ctx context.Context, project db.Project, actor int64, share db.Share, change ShareChange) error
 	AddGuestComment(ctx context.Context, project db.Project, share db.Share, issue db.Issue, body string) (db.Comment, error)
+	Leave(ctx context.Context, project db.Project, userID int64) error
 }
 
 // ErrReplica is a change that only the project's home can make, such as

@@ -153,6 +153,8 @@ func (f *Federation) finish(ctx context.Context, project db.Project, answer Answ
 			return answer, store.ErrNotReporter
 		case codeChildren:
 			return answer, store.ErrHasChildren
+		case codeLastAdmin:
+			return answer, store.ErrLastAdmin
 		}
 
 		return answer, &store.RejectedError{Reason: answer.Reason}
@@ -316,4 +318,35 @@ func cmpPtr[T any](values ...*T) *T {
 	}
 
 	return nil
+}
+
+// Leave tells the project's home a user here is leaving it. Once nobody here
+// is a member, this server deletes its copy, since nobody here could see it,
+// unless it is a mirror.
+func (f *Federation) Leave(ctx context.Context, project db.Project, userID int64) error {
+	user, err := f.Store.GetPrincipal(ctx, userID)
+	if err != nil {
+		return err
+	}
+
+	a, err := f.newActivity(project, f.UserActor(user.Username), "Leave", nil)
+	if err != nil {
+		return err
+	}
+
+	if _, err := f.postChange(ctx, project, a); err != nil {
+		return err
+	}
+
+	current, err := f.Store.GetProject(ctx, project.ID)
+	if err != nil {
+		return err
+	}
+
+	members, err := f.Store.HasLocalMembers(ctx, project.ID)
+	if err != nil || members || current.Mirror {
+		return err
+	}
+
+	return f.Store.DeleteProject(ctx, project.ID)
 }
