@@ -590,7 +590,7 @@ func (q *Queries) GetCommentByObjectURL(ctx context.Context, objectUrl *string) 
 }
 
 const getFederation = `-- name: GetFederation :one
-SELECT  id, enabled, public_key, private_key, created_at, local_name, host_url
+SELECT  id, enabled, public_key, private_key, local_name, host_url, created_at
 FROM    federation
 WHERE   id = 1
 `
@@ -603,9 +603,9 @@ func (q *Queries) GetFederation(ctx context.Context) (Federation, error) {
 		&i.Enabled,
 		&i.PublicKey,
 		&i.PrivateKey,
-		&i.CreatedAt,
 		&i.LocalName,
 		&i.HostUrl,
+		&i.CreatedAt,
 	)
 	return i, err
 }
@@ -1066,7 +1066,7 @@ VALUES
     ,$7
     ,$8)
 RETURNING
-    id, activity_id, project_id, issue_id, principal_id, activity, state, reason, attempts, next_attempt_at, expires_at, created_at, share_id, kind
+    id, activity_id, project_id, issue_id, principal_id, share_id, kind, activity, state, reason, attempts, next_attempt_at, expires_at, created_at
 `
 
 type InsertPendingChangeParams struct {
@@ -1098,6 +1098,8 @@ func (q *Queries) InsertPendingChange(ctx context.Context, arg InsertPendingChan
 		&i.ProjectID,
 		&i.IssueID,
 		&i.PrincipalID,
+		&i.ShareID,
+		&i.Kind,
 		&i.Activity,
 		&i.State,
 		&i.Reason,
@@ -1105,8 +1107,6 @@ func (q *Queries) InsertPendingChange(ctx context.Context, arg InsertPendingChan
 		&i.NextAttemptAt,
 		&i.ExpiresAt,
 		&i.CreatedAt,
-		&i.ShareID,
-		&i.Kind,
 	)
 	return i, err
 }
@@ -1199,7 +1199,7 @@ func (q *Queries) IsMirrored(ctx context.Context, projectID int64) (bool, error)
 }
 
 const issueQueuedChanges = `-- name: IssueQueuedChanges :many
-SELECT   pc.id, pc.activity_id, pc.project_id, pc.issue_id, pc.principal_id, pc.activity, pc.state, pc.reason, pc.attempts, pc.next_attempt_at, pc.expires_at, pc.created_at, pc.share_id, pc.kind
+SELECT   pc.id, pc.activity_id, pc.project_id, pc.issue_id, pc.principal_id, pc.share_id, pc.kind, pc.activity, pc.state, pc.reason, pc.attempts, pc.next_attempt_at, pc.expires_at, pc.created_at
         ,COALESCE(u.display_name, s.name || ' (Guest)')::TEXT   AS  author_name
 FROM        pending_changes pc
 LEFT JOIN   principals      u   ON  u.id = pc.principal_id
@@ -1230,6 +1230,8 @@ func (q *Queries) IssueQueuedChanges(ctx context.Context, issueID *int64) ([]Iss
 			&i.PendingChange.ProjectID,
 			&i.PendingChange.IssueID,
 			&i.PendingChange.PrincipalID,
+			&i.PendingChange.ShareID,
+			&i.PendingChange.Kind,
 			&i.PendingChange.Activity,
 			&i.PendingChange.State,
 			&i.PendingChange.Reason,
@@ -1237,8 +1239,6 @@ func (q *Queries) IssueQueuedChanges(ctx context.Context, issueID *int64) ([]Iss
 			&i.PendingChange.NextAttemptAt,
 			&i.PendingChange.ExpiresAt,
 			&i.PendingChange.CreatedAt,
-			&i.PendingChange.ShareID,
-			&i.PendingChange.Kind,
 			&i.AuthorName,
 		); err != nil {
 			return nil, err
@@ -1804,7 +1804,7 @@ func (q *Queries) ProjectMemberships(ctx context.Context, projectID int64) ([]in
 }
 
 const projectQueuedIssues = `-- name: ProjectQueuedIssues :many
-SELECT   pc.id, pc.activity_id, pc.project_id, pc.issue_id, pc.principal_id, pc.activity, pc.state, pc.reason, pc.attempts, pc.next_attempt_at, pc.expires_at, pc.created_at, pc.share_id, pc.kind
+SELECT   pc.id, pc.activity_id, pc.project_id, pc.issue_id, pc.principal_id, pc.share_id, pc.kind, pc.activity, pc.state, pc.reason, pc.attempts, pc.next_attempt_at, pc.expires_at, pc.created_at
         ,u.display_name AS  author_name
 FROM        pending_changes pc
 INNER JOIN  principals      u   ON  u.id = pc.principal_id
@@ -1835,6 +1835,8 @@ func (q *Queries) ProjectQueuedIssues(ctx context.Context, projectID int64) ([]P
 			&i.PendingChange.ProjectID,
 			&i.PendingChange.IssueID,
 			&i.PendingChange.PrincipalID,
+			&i.PendingChange.ShareID,
+			&i.PendingChange.Kind,
 			&i.PendingChange.Activity,
 			&i.PendingChange.State,
 			&i.PendingChange.Reason,
@@ -1842,8 +1844,6 @@ func (q *Queries) ProjectQueuedIssues(ctx context.Context, projectID int64) ([]P
 			&i.PendingChange.NextAttemptAt,
 			&i.PendingChange.ExpiresAt,
 			&i.PendingChange.CreatedAt,
-			&i.PendingChange.ShareID,
-			&i.PendingChange.Kind,
 			&i.AuthorName,
 		); err != nil {
 			return nil, err
@@ -1857,7 +1857,7 @@ func (q *Queries) ProjectQueuedIssues(ctx context.Context, projectID int64) ([]P
 }
 
 const queuedChanges = `-- name: QueuedChanges :many
-SELECT  id, activity_id, project_id, issue_id, principal_id, activity, state, reason, attempts, next_attempt_at, expires_at, created_at, share_id, kind
+SELECT  id, activity_id, project_id, issue_id, principal_id, share_id, kind, activity, state, reason, attempts, next_attempt_at, expires_at, created_at
 FROM    pending_changes
 WHERE   state = 'pending'
         AND project_id IN (
@@ -1893,6 +1893,8 @@ func (q *Queries) QueuedChanges(ctx context.Context, arg QueuedChangesParams) ([
 			&i.ProjectID,
 			&i.IssueID,
 			&i.PrincipalID,
+			&i.ShareID,
+			&i.Kind,
 			&i.Activity,
 			&i.State,
 			&i.Reason,
@@ -1900,8 +1902,6 @@ func (q *Queries) QueuedChanges(ctx context.Context, arg QueuedChangesParams) ([
 			&i.NextAttemptAt,
 			&i.ExpiresAt,
 			&i.CreatedAt,
-			&i.ShareID,
-			&i.Kind,
 		); err != nil {
 			return nil, err
 		}
@@ -2678,7 +2678,7 @@ func (q *Queries) SetProjectMirror(ctx context.Context, arg SetProjectMirrorPara
 }
 
 const shareQueuedChanges = `-- name: ShareQueuedChanges :many
-SELECT  id, activity_id, project_id, issue_id, principal_id, activity, state, reason, attempts, next_attempt_at, expires_at, created_at, share_id, kind
+SELECT  id, activity_id, project_id, issue_id, principal_id, share_id, kind, activity, state, reason, attempts, next_attempt_at, expires_at, created_at
 FROM    pending_changes
 WHERE   share_id = $1
 ORDER BY id
@@ -2700,6 +2700,8 @@ func (q *Queries) ShareQueuedChanges(ctx context.Context, shareID *int64) ([]Pen
 			&i.ProjectID,
 			&i.IssueID,
 			&i.PrincipalID,
+			&i.ShareID,
+			&i.Kind,
 			&i.Activity,
 			&i.State,
 			&i.Reason,
@@ -2707,8 +2709,6 @@ func (q *Queries) ShareQueuedChanges(ctx context.Context, shareID *int64) ([]Pen
 			&i.NextAttemptAt,
 			&i.ExpiresAt,
 			&i.CreatedAt,
-			&i.ShareID,
-			&i.Kind,
 		); err != nil {
 			return nil, err
 		}

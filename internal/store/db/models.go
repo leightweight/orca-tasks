@@ -58,9 +58,9 @@ type Federation struct {
 	Enabled    bool
 	PublicKey  []byte
 	PrivateKey []byte
-	CreatedAt  time.Time
 	LocalName  *string
 	HostUrl    *string
+	CreatedAt  time.Time
 }
 
 type FederationInvite struct {
@@ -154,6 +154,8 @@ type PendingChange struct {
 	ProjectID     int64
 	IssueID       *int64
 	PrincipalID   *int64
+	ShareID       *int64
+	Kind          string
 	Activity      []byte
 	State         string
 	Reason        *string
@@ -161,8 +163,6 @@ type PendingChange struct {
 	NextAttemptAt time.Time
 	ExpiresAt     time.Time
 	CreatedAt     time.Time
-	ShareID       *int64
-	Kind          string
 }
 
 type Principal struct {
@@ -208,8 +208,8 @@ type ProjectFollower struct {
 	ProjectID    int64
 	PeerID       int64
 	DeliveredSeq int64
-	CreatedAt    time.Time
 	Mirror       bool
+	CreatedAt    time.Time
 }
 
 type ProjectLog struct {
