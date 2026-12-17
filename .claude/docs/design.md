@@ -332,6 +332,17 @@ It stops trusting the public server, closes the connection, turns federation off
 Copies of the public server's projects stay, and stop receiving changes.
 Turning federation off on a local server closes the connection too, and turning it back on opens it again.
 
+### Hosted projects
+
+A local server's project administrator can have its public server keep a copy of a project, called a mirror, from the Hosting section of the project's settings.
+The local server stays the home.
+It makes the public server a follower marked as the mirror, and sends a `Host` activity, and the public server downloads the project before answering.
+Nobody on the public server sees the mirror unless they're a member, its site administrators see its counts like any project's, and it shows as hosted next to its home's name.
+A mirror keeps following when its last member on the public server leaves, and the home keeps sending it changes without any members there.
+Stop hosting sends `Unhost`, and the public server deletes the mirror, or keeps it as an ordinary copy if someone there is a member.
+Deleting a hosted project deletes its mirror the same way.
+Changes made on a mirror go to the home like any copy's, so they need the local server running.
+
 ### Remote people
 
 A user on another server is a remote principal here, with the username `name@host`, as in `dan@tasks.example.org`.
@@ -760,7 +771,8 @@ Tables:
   A local server's host is its name, and its base URL is under this server's.
 - `host_invites`: host tokens, with the name, the code's hash, the expiry, and the peer that used it.
 - `project_log`: on a home, each change to a followed project, by sequence number.
-- `project_followers`: the servers that follow each project, and the last change each received.
+- `project_followers`: the servers that follow each project, the last change each received, and whether it keeps a mirror.
+- A replica's row in `projects` has its home's peer and URL, the last log entry it applied, when and why it stopped following, and whether it is a mirror.
 - `federation_invites`: invitations a home sent or a user received.
 - `pending_changes`: reserved for changes a replica queues while its home is unreachable.
 - `comments` and `attachments` have an `object_url` naming the copy on the server that made them, and a guest's comment from another server keeps the guest's name.
@@ -929,7 +941,7 @@ Renovate opens dependency updates weekly.
 - Watchers, issue links other than parents, and editing or deleting comments.
 - Saved filters.
 - Translating JQL to SQL.
-- The rest of [the federation proposal](federation.md): queueing changes while a replica's home is unreachable, hosted projects, which mirror a local server's projects to its public server, share links on replicas, leaving a project from a replica, and moving or forking a project.
+- The rest of [the federation proposal](federation.md): queueing changes while a replica's home is unreachable, share links on replicas, leaving a project from a replica, and moving or forking a project.
 
 ## Open risks
 

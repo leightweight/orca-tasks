@@ -190,6 +190,7 @@ func (w *Web) Register(mux *http.ServeMux) error {
 	page("GET /projects/{key}/settings", w.signedIn(w.projectSettings))
 	page("POST /projects/{key}/key", w.signedIn(w.changeKey))
 	page("POST /projects/{key}/rename", w.signedIn(w.renameProject))
+	page("POST /projects/{key}/hosting/{action}", w.signedIn(w.setHosting))
 	page("GET /projects/{key}/members/new", w.signedIn(w.newMemberForm))
 	page("POST /projects/{key}/members", w.signedIn(w.addMember))
 	page("GET /projects/{key}/members/{username}/remove", w.signedIn(w.confirmRemoveMember))

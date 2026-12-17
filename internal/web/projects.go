@@ -147,6 +147,11 @@ type projectPage struct {
 	// Admins counts the active administrators, so the page can keep the last
 	// one from leaving or stepping down.
 	Admins int
+
+	// On a local server connected to a public one, the public server, and
+	// whether it keeps a mirror of the project.
+	HostURL string
+	Hosted  bool
 }
 
 // Admin reports whether the signed-in user administers the project. A
@@ -395,9 +400,63 @@ func (w *Web) projectMembers(rw http.ResponseWriter, r *http.Request) {
 }
 
 func (w *Web) projectSettings(rw http.ResponseWriter, r *http.Request) {
-	if row, ok := w.membership(rw, r); ok {
-		w.render(rw, r, http.StatusOK, "project_settings", "Settings", projectPage{Membership: row.Membership, Project: row.Project})
+	row, ok := w.membership(rw, r)
+	if !ok {
+		return
 	}
+
+	page := projectPage{Membership: row.Membership, Project: row.Project}
+
+	if page.Admin() {
+		linked, err := w.Federation.HostLinked(r.Context())
+		if err == nil && linked {
+			page.HostURL = w.Federation.HostURL()
+			page.Hosted, err = w.Federation.Hosted(r.Context(), row.Project)
+		}
+
+		if err != nil {
+			w.serverError(rw, r, err)
+			return
+		}
+	}
+
+	w.render(rw, r, http.StatusOK, "project_settings", "Settings", page)
+}
+
+// setHosting starts or stops a mirror of a project on a local server's
+// public server.
+func (w *Web) setHosting(rw http.ResponseWriter, r *http.Request) {
+	row, ok := w.adminMembership(rw, r)
+	if !ok {
+		return
+	}
+
+	back := "/projects/" + row.Membership.Key + "/settings"
+	host := w.Federation.HostURL()
+
+	var err error
+
+	switch r.PathValue("action") {
+	case "start":
+		err = w.Federation.HostProject(r.Context(), row.Project)
+	case "stop":
+		err = w.Federation.UnhostProject(r.Context(), row.Project)
+	default:
+		w.notFound(rw, r)
+		return
+	}
+
+	if err != nil {
+		w.redirectError(rw, r, back, capitalize(err.Error())+".")
+		return
+	}
+
+	if r.PathValue("action") == "start" {
+		w.redirect(rw, r, back, host+" keeps a copy of "+row.Project.Name+" now, and gets its changes while this server runs.")
+		return
+	}
+
+	w.redirect(rw, r, back, host+" stopped keeping a copy of "+row.Project.Name+".")
 }
 
 func (w *Web) changeKey(rw http.ResponseWriter, r *http.Request) {

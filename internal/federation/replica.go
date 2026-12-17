@@ -285,7 +285,7 @@ func (f *Federation) receiveAnnounce(ctx context.Context, peer db.Peer, a Activi
 }
 
 // receiveDelete is the home telling a replica it deleted the project. The
-// replica keeps its copy read-only.
+// replica keeps its copy read-only, and a mirror is deleted.
 func (f *Federation) receiveDelete(ctx context.Context, peer db.Peer, a Activity) (int, any, error) {
 	project, err := f.Store.GetProjectByHomeURL(ctx, &a.Target)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -298,6 +298,19 @@ func (f *Federation) receiveDelete(ctx context.Context, peer db.Peer, a Activity
 
 	if project.HomePeerID == nil || *project.HomePeerID != peer.ID {
 		return 0, nil, forbidden("only a project's home deletes it")
+	}
+
+	// A mirror exists only for its home, so it goes with the project unless
+	// someone here is a member.
+	if project.Mirror {
+		members, err := f.Store.HasLocalMembers(ctx, project.ID)
+		if err != nil {
+			return 0, nil, err
+		}
+
+		if !members {
+			return http.StatusOK, nil, f.Store.DeleteProject(ctx, project.ID)
+		}
 	}
 
 	if err := f.Store.DetachReplica(ctx, db.DetachReplicaParams{ID: project.ID, Reason: new("deleted")}); err != nil {
@@ -448,7 +461,8 @@ func (a *applier) leave(ctx context.Context, p Person) error {
 		return err
 	}
 
-	if principal.PeerID != nil {
+	// A mirror keeps following without members here.
+	if principal.PeerID != nil || a.project.Mirror {
 		return nil
 	}
 

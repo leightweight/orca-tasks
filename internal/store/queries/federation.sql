@@ -245,11 +245,12 @@ WHERE   project_id = @project_id
 
 -- name: UnfollowIfNoMembers :exec
 -- A replica stops receiving changes once it has no members left in the
--- project.
+-- project, unless it is a mirror.
 DELETE
 FROM    project_followers   f
 WHERE   f.project_id = @project_id
         AND f.peer_id = @peer_id
+        AND NOT f.mirror
         AND NOT EXISTS (
                 SELECT  1
                 FROM        memberships m
@@ -708,3 +709,31 @@ SET      local_name = NULL
         ,host_url   = NULL
         ,enabled    = FALSE
 WHERE   id = 1;
+
+-- name: SetFollowerMirror :exec
+-- Makes a peer a project's mirror, following it if it didn't already, or
+-- stops it being one.
+INSERT INTO project_followers
+    (project_id
+    ,peer_id
+    ,mirror)
+VALUES
+    (@project_id
+    ,@peer_id
+    ,@mirror)
+ON CONFLICT (project_id, peer_id) DO
+    UPDATE SET
+        mirror = excluded.mirror;
+
+-- name: IsMirrored :one
+SELECT  EXISTS (
+            SELECT  1
+            FROM    project_followers
+            WHERE   project_id = @project_id
+                    AND mirror
+        );
+
+-- name: SetProjectMirror :exec
+UPDATE  projects
+SET     mirror = @mirror
+WHERE   id = @id;

@@ -9,8 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/leightweight/orca-tasks/internal/federation"
 	"github.com/leightweight/orca-tasks/internal/server"
+	"github.com/leightweight/orca-tasks/internal/store/db"
 	"github.com/leightweight/orca-tasks/internal/testutil"
 )
 
@@ -307,13 +310,13 @@ func TestAttachmentsTravelBetweenServers(t *testing.T) {
 }
 
 // connectLocal has a site administrator on host make a host token named
-// name, and the local server's administrator use it. It starts the local
+// dans-laptop, and the local server's administrator use it. It starts the local
 // server's federation loop, which opens the connection, and waits until the
 // host sees it.
-func connectLocal(t *testing.T, host, local *site, hostAdmin, localAdmin *browser, name string) {
+func connectLocal(t *testing.T, host, local *site, hostAdmin, localAdmin *browser) {
 	t.Helper()
 
-	page := hostAdmin.post("/admin/federation/hosting", url.Values{"name": {name}}).body
+	page := hostAdmin.post("/admin/federation/hosting", url.Values{"name": {"dans-laptop"}}).body
 	token := find(t, regexpFor(`value="(`+federation.HostInvitePrefix+`[^"]+)"`), page)
 
 	localAdmin.expectRedirect(localAdmin.post("/admin/federation/connect", url.Values{"token": {token}}), "/admin/federation")
@@ -327,12 +330,20 @@ func connectLocal(t *testing.T, host, local *site, hostAdmin, localAdmin *browse
 
 	go local.app.Federation.Run(ctx)
 
+	eventually(t, "dans-laptop to connect", func() bool { return host.app.Federation.Connected("dans-laptop") })
+}
+
+// eventually waits for something another goroutine does, such as a server
+// connecting, until the step's deadline.
+func eventually(t *testing.T, what string, done func() bool) {
+	t.Helper()
+
 	deadline := testutil.Context(t)
 
-	for !host.app.Federation.Connected(name) {
+	for !done() {
 		select {
 		case <-deadline.Done():
-			t.Fatalf("%s never connected", name)
+			t.Fatalf("gave up waiting for %s", what)
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
@@ -353,7 +364,7 @@ func TestALocalServerJoinsAProjectThroughItsPublicServer(t *testing.T) {
 		t.Errorf("a local server offers to approve servers: %.3000s", page)
 	}
 
-	connectLocal(t, a, laptop, aliceA, alice, "dans-laptop")
+	connectLocal(t, a, laptop, aliceA, alice)
 
 	if page := aliceA.get("/admin/federation").body; !strings.Contains(page, "connected") {
 		t.Errorf("the public server doesn't show the local server as connected: %.3000s", page)
@@ -422,7 +433,7 @@ func TestALocalServerCanDisconnectAndConnectAgain(t *testing.T) {
 	alice, _ := signUp(t, laptop)
 
 	aliceA.expectRedirect(aliceA.post("/admin/federation/enable", nil), "/admin/federation")
-	connectLocal(t, a, laptop, aliceA, alice, "dans-laptop")
+	connectLocal(t, a, laptop, aliceA, alice)
 
 	// Each side removes the other. On the laptop, that disconnects it.
 	removeLink := regexpFor(`href="(/admin/federation/peers/\d+/remove)"`)
@@ -463,7 +474,7 @@ func TestAPublicServersUserJoinsALocalServersProject(t *testing.T) {
 	alice, _ := signUp(t, laptop)
 
 	aliceA.expectRedirect(aliceA.post("/admin/federation/enable", nil), "/admin/federation")
-	connectLocal(t, a, laptop, aliceA, alice, "dans-laptop")
+	connectLocal(t, a, laptop, aliceA, alice)
 
 	// The laptop is the home, and the public server's user joins through the
 	// connection.
@@ -485,4 +496,78 @@ func TestAPublicServersUserJoinsALocalServersProject(t *testing.T) {
 	if page := alice.get("/browse/OPS-1").body; !strings.Contains(page, "Reviewed it.") {
 		t.Errorf("the laptop doesn't have the public server's comment: %.3000s", page)
 	}
+}
+
+func TestALocalServerHostsAProjectOnItsPublicServer(t *testing.T) {
+	t.Parallel()
+
+	a := newSite(t)
+	laptop := newSiteWith(t, func(cfg *server.Config) { cfg.Socket = "/nonexistent/agent.sock" })
+	aliceA, _ := signUp(t, a)
+	alice, _ := signUp(t, laptop)
+
+	aliceA.expectRedirect(aliceA.post("/admin/federation/enable", nil), "/admin/federation")
+	connectLocal(t, a, laptop, aliceA, alice)
+
+	alice.expectRedirect(alice.post("/projects", url.Values{"key": {"OPS"}, "name": {"Operations"}}), "/projects/OPS/tasks")
+	createIssue(t, laptop, "Write the runbook", "To Do", nil)
+
+	if page := alice.get("/projects/OPS/settings").body; !strings.Contains(page, "/projects/OPS/hosting/start") {
+		t.Fatalf("the settings page doesn't offer hosting: %.3000s", page)
+	}
+
+	alice.expectRedirect(alice.post("/projects/OPS/hosting/start", nil), "/projects/OPS/settings")
+
+	ctx := testutil.Context(t)
+
+	owner, err := laptop.store.GetPrincipalByUsername(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home, err := laptop.store.GetMembershipByKey(ctx, db.GetMembershipByKeyParams{PrincipalID: owner.ID, Key: "OPS"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	homeURL := laptop.app.Federation.ProjectActor(home.Project.ID)
+
+	mirror, err := a.store.GetProjectByHomeURL(ctx, &homeURL)
+	if err != nil || !mirror.Mirror {
+		t.Fatalf("the public server has no mirror: %+v, %v", mirror, err)
+	}
+
+	// Nobody on the public server is a member, so nobody there sees it.
+	if page := aliceA.get("/projects").body; strings.Contains(page, "Operations") {
+		t.Errorf("the public server's user sees the mirror: %.3000s", page)
+	}
+
+	// Changes on the laptop reach the mirror.
+	alice.expectRedirect(alice.post("/browse/OPS-1/comments", url.Values{"body": {"Drafted the outline."}}), "/browse/OPS-1#comment-")
+	laptop.app.Federation.Deliver(testutil.Context(t))
+
+	issue, err := a.store.GetIssueByNumber(testutil.Context(t), db.GetIssueByNumberParams{ProjectID: mirror.ID, Number: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if comments, err := a.store.ListComments(testutil.Context(t), issue.ID); err != nil || len(comments) != 1 {
+		t.Errorf("the mirror has comments %+v, %v; want 1", comments, err)
+	}
+
+	// Stopping deletes the mirror, since nobody there is a member.
+	alice.expectRedirect(alice.post("/projects/OPS/hosting/stop", nil), "/projects/OPS/settings")
+
+	if _, err := a.store.GetProjectByHomeURL(testutil.Context(t), &homeURL); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("the mirror is still there after hosting stopped: %v", err)
+	}
+
+	// Deleting a hosted project deletes its mirror too.
+	alice.expectRedirect(alice.post("/projects/OPS/hosting/start", nil), "/projects/OPS/settings")
+	alice.expectRedirect(alice.post("/projects/OPS/delete", url.Values{"confirm": {"OPS"}}), "/projects")
+
+	eventually(t, "the mirror to be deleted with its project", func() bool {
+		_, err := a.store.GetProjectByHomeURL(testutil.Context(t), &homeURL)
+		return errors.Is(err, pgx.ErrNoRows)
+	})
 }

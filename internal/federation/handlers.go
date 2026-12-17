@@ -100,6 +100,8 @@ func (f *Federation) inbox(r *http.Request, peer db.Peer, body []byte) (int, any
 		return f.change(ctx, peer, a)
 	case "Offer", "Update", "Create", "Remove":
 		return f.change(ctx, peer, a)
+	case "Host", "Unhost":
+		return f.receiveHosting(ctx, peer, a)
 	}
 
 	return 0, nil, badRequest("this server doesn't handle " + a.Type + " activities")

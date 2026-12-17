@@ -109,7 +109,7 @@
   {{end}}
   {{template "content" .}}
 {{end}}
-{{define "home"}}{{with homeHost .}} <span class="badge" data-variant="secondary" title="This project's home is {{.}}">{{.}}</span>{{end}}{{if .DetachedAt}} <span class="badge" data-variant="warning">read-only</span>{{end}}{{end}}
+{{define "home"}}{{with homeHost .}} <span class="badge" data-variant="secondary" title="This project's home is {{.}}">{{.}}</span>{{end}}{{if .Mirror}} <span class="badge outline" title="This server keeps a copy for its home, which runs in local mode">hosted</span>{{end}}{{if .DetachedAt}} <span class="badge" data-variant="warning">read-only</span>{{end}}{{end}}
 {{define "role"}}{{if eq . "admin"}}<span class="badge outline">admin</span>{{else}}<span class="badge" data-variant="secondary">member</span>{{end}}{{end}}
 {{define "status"}}<span class="badge"{{if eq .Category "done"}} data-variant="success"{{else if eq .Category "indeterminate"}} data-variant="warning"{{else}} data-variant="secondary"{{end}}>{{.Status}}</span>{{end}}
 {{define "userBadges"}}{{if .SiteAdmin}} <span class="badge outline">admin</span>{{end}}{{if .DisabledAt}} <span class="badge" data-variant="secondary">disabled</span>{{end}}{{if not .PasswordHash}} <span class="badge" data-variant="warning">invited</span>{{end}}{{end}}

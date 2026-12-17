@@ -8,7 +8,7 @@
     {{range .Data.Projects}}
       <tr>
         <td><a href="/admin/projects/{{.Project.ID}}">{{.Project.Key}}</a></td>
-        <td>{{.Project.Name}}</td>
+        <td>{{.Project.Name}}{{template "home" .Project}}</td>
         <td class="num">{{.Issues}}</td>
         <td>{{if .Members}}{{join .Members ", "}}{{else}}<span class="badge" data-variant="warning">no members</span>{{end}}</td>
         <td class="num text-light">{{.Project.ID}}</td>

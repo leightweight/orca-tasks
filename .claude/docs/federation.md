@@ -2,7 +2,7 @@
 
 Status: partly built.
 [Federation in design.md](design.md#federation) describes the parts that are, and stays the source of truth for them.
-Built so far are peers, invitations, replicas, changes from replicas, conflicts, attachments, and local servers connecting to a public server.
+Built so far are peers, invitations, replicas, changes from replicas, conflicts, attachments, local servers connecting to a public server, and hosting their projects there.
 The rest, starting with [pending changes](#what-a-replica-shows) and [hosted projects](#hosting-projects-for-a-local-server), is still a proposal.
 
 ## Goals
@@ -380,8 +380,7 @@ sequenceDiagram
 
 The token names the local server, here `dans-laptop`, because a laptop has no domain name.
 The laptop's actors live under the host's URL, at `/federation/local/dans-laptop`, so the host can invite `dan@dans-laptop` like anyone else.
-Connecting, and joining projects on the host through the connection, are built.
-Mirroring the laptop's own projects to the host is not yet.
+Connecting, joining projects on the host through the connection, and mirroring the laptop's own projects to the host are built.
 Dan chooses which projects to mirror, one at a time, and can mirror as many as the host's limits allow.
 
 Alice is not a member of DOCS, and as site administrator she sees its counts, not its contents, as with any project.

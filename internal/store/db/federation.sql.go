@@ -608,7 +608,7 @@ func (q *Queries) GetPrincipalByActor(ctx context.Context, actorUrl *string) (Pr
 }
 
 const getProjectByHomeURL = `-- name: GetProjectByHomeURL :one
-SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason
+SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror
 FROM    projects
 WHERE   home_url = $1
 `
@@ -627,6 +627,7 @@ func (q *Queries) GetProjectByHomeURL(ctx context.Context, homeUrl *string) (Pro
 		&i.LogSeq,
 		&i.DetachedAt,
 		&i.DetachedReason,
+		&i.Mirror,
 	)
 	return i, err
 }
@@ -815,7 +816,7 @@ VALUES
     ,$4
     ,$5)
 RETURNING
-    id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason
+    id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror
 `
 
 type InsertReplicaParams struct {
@@ -846,6 +847,7 @@ func (q *Queries) InsertReplica(ctx context.Context, arg InsertReplicaParams) (P
 		&i.LogSeq,
 		&i.DetachedAt,
 		&i.DetachedReason,
+		&i.Mirror,
 	)
 	return i, err
 }
@@ -866,6 +868,22 @@ type IsFollowerParams struct {
 
 func (q *Queries) IsFollower(ctx context.Context, arg IsFollowerParams) (bool, error) {
 	row := q.db.QueryRow(ctx, isFollower, arg.ProjectID, arg.PeerID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const isMirrored = `-- name: IsMirrored :one
+SELECT  EXISTS (
+            SELECT  1
+            FROM    project_followers
+            WHERE   project_id = $1
+                    AND mirror
+        )
+`
+
+func (q *Queries) IsMirrored(ctx context.Context, projectID int64) (bool, error) {
+	row := q.db.QueryRow(ctx, isMirrored, projectID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
@@ -1037,7 +1055,7 @@ func (q *Queries) LockHostInvite(ctx context.Context, codeHash []byte) (HostInvi
 }
 
 const lockReplica = `-- name: LockReplica :one
-SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason
+SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror
 FROM    projects
 WHERE   id = $1
 FOR UPDATE
@@ -1058,6 +1076,7 @@ func (q *Queries) LockReplica(ctx context.Context, id int64) (Project, error) {
 		&i.LogSeq,
 		&i.DetachedAt,
 		&i.DetachedReason,
+		&i.Mirror,
 	)
 	return i, err
 }
@@ -1760,6 +1779,33 @@ func (q *Queries) SetFederationEnabled(ctx context.Context, enabled bool) error 
 	return err
 }
 
+const setFollowerMirror = `-- name: SetFollowerMirror :exec
+INSERT INTO project_followers
+    (project_id
+    ,peer_id
+    ,mirror)
+VALUES
+    ($1
+    ,$2
+    ,$3)
+ON CONFLICT (project_id, peer_id) DO
+    UPDATE SET
+        mirror = excluded.mirror
+`
+
+type SetFollowerMirrorParams struct {
+	ProjectID int64
+	PeerID    int64
+	Mirror    bool
+}
+
+// Makes a peer a project's mirror, following it if it didn't already, or
+// stops it being one.
+func (q *Queries) SetFollowerMirror(ctx context.Context, arg SetFollowerMirrorParams) error {
+	_, err := q.db.Exec(ctx, setFollowerMirror, arg.ProjectID, arg.PeerID, arg.Mirror)
+	return err
+}
+
 const setIssueParent = `-- name: SetIssueParent :exec
 UPDATE  issues
 SET     parent_id = $1
@@ -1809,6 +1855,22 @@ type SetLogSeqParams struct {
 
 func (q *Queries) SetLogSeq(ctx context.Context, arg SetLogSeqParams) error {
 	_, err := q.db.Exec(ctx, setLogSeq, arg.LogSeq, arg.ID)
+	return err
+}
+
+const setProjectMirror = `-- name: SetProjectMirror :exec
+UPDATE  projects
+SET     mirror = $1
+WHERE   id = $2
+`
+
+type SetProjectMirrorParams struct {
+	Mirror bool
+	ID     int64
+}
+
+func (q *Queries) SetProjectMirror(ctx context.Context, arg SetProjectMirrorParams) error {
+	_, err := q.db.Exec(ctx, setProjectMirror, arg.Mirror, arg.ID)
 	return err
 }
 
@@ -2093,6 +2155,7 @@ DELETE
 FROM    project_followers   f
 WHERE   f.project_id = $1
         AND f.peer_id = $2
+        AND NOT f.mirror
         AND NOT EXISTS (
                 SELECT  1
                 FROM        memberships m
@@ -2110,7 +2173,7 @@ type UnfollowIfNoMembersParams struct {
 }
 
 // A replica stops receiving changes once it has no members left in the
-// project.
+// project, unless it is a mirror.
 func (q *Queries) UnfollowIfNoMembers(ctx context.Context, arg UnfollowIfNoMembersParams) error {
 	_, err := q.db.Exec(ctx, unfollowIfNoMembers, arg.ProjectID, arg.PeerID)
 	return err

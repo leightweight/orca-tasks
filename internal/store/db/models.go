@@ -200,6 +200,7 @@ type Project struct {
 	LogSeq         int64
 	DetachedAt     *time.Time
 	DetachedReason *string
+	Mirror         bool
 }
 
 type ProjectFollower struct {
@@ -207,6 +208,7 @@ type ProjectFollower struct {
 	PeerID       int64
 	DeliveredSeq int64
 	CreatedAt    time.Time
+	Mirror       bool
 }
 
 type ProjectLog struct {
