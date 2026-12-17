@@ -127,6 +127,25 @@ func (f *Federation) Deliver(ctx context.Context) {
 	}
 }
 
+// deliverProject is Deliver for one project's followers.
+func (f *Federation) deliverProject(ctx context.Context, projectID int64) {
+	behind, err := f.Store.FollowersBehind(ctx)
+	if err != nil {
+		f.Log.Warn("finding replicas to update", "error", err)
+		return
+	}
+
+	for _, follower := range behind {
+		if follower.ProjectID != projectID {
+			continue
+		}
+
+		if err := f.deliver(ctx, follower); err != nil && ctx.Err() == nil {
+			f.Log.Warn("sending changes to a replica", "peer", follower.Host, "project", follower.ProjectID, "error", err)
+		}
+	}
+}
+
 // deliver sends one follower its missing changes, a batch at a time.
 func (f *Federation) deliver(ctx context.Context, follower db.FollowersBehindRow) error {
 	after := follower.DeliveredSeq

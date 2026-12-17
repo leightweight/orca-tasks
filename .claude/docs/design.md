@@ -383,7 +383,7 @@ Its administration, such as adding members or renaming it, happens on the home.
 
 ### Changes
 
-The home logs every change to a project that another server follows, or ever did, in the same transaction as the change, with a sequence number, so a server that follows it again gets what it missed.
+The home logs every change to a federated project, one that another server follows or ever did, or that has a member on another server, in the same transaction as the change, with a sequence number, so a server that follows it again gets what it missed.
 A replica applies the log in order and remembers the last number it applied.
 The transaction that logs a change also sends a Postgres `NOTIFY`, which wakes the home's delivery loop to send new entries to each follower.
 The loop also runs every 30 seconds, to retry deliveries that failed.
@@ -450,6 +450,7 @@ A replica's administrators manage other members on the home, so its members page
 
 When the home removes the last of a server's members, the home stops sending it changes, and its copy stays read-only.
 If one of them is invited again and joins, a fresh copy replaces the read-only one, since it missed what changed meanwhile.
+The old copy steps aside while the new one downloads, and comes back if the download fails.
 Deleting a project on its home tells its replicas, which keep their copies read-only too.
 
 A member of a replica whose home deleted the project, or whose home server is no longer approved, can make the copy a project of the server's own from the project's settings.
@@ -464,9 +465,11 @@ A project's administrator on its home can move the home to an approved public se
 That server needs one of its people to be an administrator of the project, since only a home's own people manage it.
 A local server can move its project to its public server this way.
 
-Every server with a copy must have every change first, since the new home's log starts where the old one stopped, so the old home delivers what it can and refuses to move while any copy is behind.
+Every server with a copy must have every change first, since the new home's log starts where the old one stopped, so the old home delivers the project's changes and refuses to move while any copy is behind.
 It sends the new home a `Move` with the last change's number, and the new home refuses unless it has that change.
 The old home keeps the project locked from that check until it is a copy, so no change logs in between: one that waits for the lock finds the project moved and fails, and one from another server's copy goes to its queue.
+It delivers before taking the lock, and again for at most five seconds if something changed meanwhile, so writes don't wait long.
+The move carries on if the person who asked for it leaves, for up to a minute, so the two servers can't both end up the project's home.
 The new home's copy becomes the project: it numbers new tasks after the highest it has, follows every server with members, the old home included, and marks any changes it was holding for the old home as not delivered.
 The old home then becomes a copy of the new one, and tells the other copies, which follow the new home if they trust it and otherwise keep their copies read-only.
 Comments, attachments, and shares keep the URLs they had, which name them on every server, and the new home finds them by those URLs.

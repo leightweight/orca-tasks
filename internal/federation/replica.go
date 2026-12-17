@@ -100,10 +100,15 @@ func (f *Federation) AnswerInvite(ctx context.Context, user db.Principal, invite
 	project, err := f.Store.GetProjectByHomeURL(ctx, &invite.ProjectUrl)
 
 	// A copy that stopped following, because its member was removed, missed
-	// what changed since, so a fresh one replaces it.
+	// what changed since, so a fresh one replaces it. The old one steps aside
+	// until the new one has downloaded, and comes back if it can't.
+	var stale *db.Project
+
 	if err == nil && project.DetachedAt != nil {
-		if err = f.Store.DeleteProject(ctx, project.ID); err == nil {
-			err = pgx.ErrNoRows
+		aside := invite.ProjectUrl + "#replaced-" + newToken()
+		if err = f.Store.SetReplicaHomeURL(ctx, db.SetReplicaHomeURLParams{ID: project.ID, HomeUrl: &aside}); err == nil {
+			old := project
+			stale, err = &old, pgx.ErrNoRows
 		}
 	}
 
@@ -118,8 +123,23 @@ func (f *Federation) AnswerInvite(ctx context.Context, user db.Principal, invite
 	// The home has the membership already, and answers a second Accept the
 	// same way, so joining again retries the download.
 	if err != nil {
+		if stale != nil {
+			if project.ID != 0 && project.ID != stale.ID {
+				_ = f.Store.DeleteProject(ctx, project.ID)
+			}
+
+			_ = f.Store.SetReplicaHomeURL(ctx, db.SetReplicaHomeURLParams{ID: stale.ID, HomeUrl: &invite.ProjectUrl})
+		}
+
 		_ = f.Store.ReopenInvite(ctx, invite.ID)
+
 		return db.Project{}, err
+	}
+
+	if stale != nil {
+		if err := f.Store.DeleteProject(ctx, stale.ID); err != nil {
+			f.Log.Warn("deleting a replaced copy of a project", "project", stale.ID, "error", err)
+		}
 	}
 
 	return f.Store.GetProject(ctx, project.ID)

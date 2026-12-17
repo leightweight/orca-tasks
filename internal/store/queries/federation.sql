@@ -134,11 +134,14 @@ ON CONFLICT (actor_url) DO
 RETURNING
     *;
 
--- name: AppendProjectLog :execrows
--- Logs a change to a project, if this server is its home and another server
--- follows it, or ever did, so a server that follows it again later gets what
--- it missed. The project's row lock orders the log the way the changes
--- happened.
+-- name: AppendProjectLog :one
+-- Logs a change to a project, if this server is its home and it is
+-- federated: another server follows it, or ever did, or someone on another
+-- server is a member, so a server that follows it again later gets what it
+-- missed. The project's row lock orders the log the way the changes
+-- happened. It also says whether the project is a replica now, which it can
+-- become while the change waits for the lock, as it moves. Locking the row
+-- to read that sees the latest version rather than the statement's snapshot.
 WITH next AS (
         UPDATE  projects
         SET     log_seq = log_seq + 1
@@ -151,20 +154,42 @@ WITH next AS (
                             FROM    project_followers   f
                             WHERE   f.project_id = @project_id
                         )
+                    OR  EXISTS (
+                            SELECT  1
+                            FROM        memberships m
+                            INNER JOIN  principals  u   ON  u.id = m.principal_id
+                            WHERE   m.project_id = @project_id
+                                    AND m.removed_at IS NULL
+                                    AND u.peer_id IS NOT NULL
+                        )
                 )
         RETURNING
             log_seq
     )
-INSERT INTO project_log
-    (project_id
-    ,seq
-    ,origin
-    ,event)
-SELECT   @project_id
-        ,next.log_seq
-        ,sqlc.narg(origin)
-        ,@event
-FROM    next;
+    ,logged AS (
+        INSERT INTO project_log
+            (project_id
+            ,seq
+            ,origin
+            ,event)
+        SELECT   @project_id
+                ,next.log_seq
+                ,sqlc.narg(origin)
+                ,@event
+        FROM    next
+        RETURNING
+            seq
+    )
+SELECT   (SELECT COUNT(*) FROM logged)::BIGINT  AS  logged
+        ,COALESCE(
+             (
+                SELECT  p.home_peer_id IS NOT NULL
+                FROM    projects    p
+                WHERE   p.id = @project_id
+                FOR SHARE
+             )
+            ,FALSE
+         )::BOOLEAN                             AS  replica;
 
 -- name: IssueState :one
 SELECT   sqlc.embed(i)
@@ -616,7 +641,8 @@ WHERE   id = @id;
 
 -- name: UnfetchedAttachments :many
 -- Attachments a replica has the rows of but not the files, oldest first. One
--- whose download failed waits ten minutes, so it doesn't hold up the rest.
+-- whose download failed waits until retry_before passes the failure, so it
+-- doesn't hold up the rest.
 SELECT   a.*
         ,p.home_peer_id
         ,p.home_url
@@ -626,7 +652,7 @@ WHERE   a.object_url IS NOT NULL
         AND a.fetched_at IS NULL
         AND (
             a.fetch_failed_at IS NULL
-            OR  a.fetch_failed_at < NOW() - INTERVAL '10 minutes'
+            OR  a.fetch_failed_at < @retry_before::TIMESTAMPTZ
         )
         AND p.home_peer_id IS NOT NULL
         AND p.detached_at IS NULL
@@ -635,7 +661,7 @@ LIMIT   @max_attachments;
 
 -- name: SetAttachmentFetchFailed :exec
 UPDATE  attachments
-SET     fetch_failed_at = NOW()
+SET     fetch_failed_at = @now::TIMESTAMPTZ
 WHERE   id = @id;
 
 -- name: RelinkDescriptions :exec
@@ -1132,3 +1158,11 @@ WHERE   id = @id
         AND home_peer_id IS NULL
         AND detached_at IS NULL
 FOR UPDATE;
+
+-- name: SetReplicaHomeURL :exec
+-- Moves a read-only copy aside while a fresh copy of its project downloads,
+-- or back if the download fails.
+UPDATE  projects
+SET     home_url = @home_url
+WHERE   id = @id
+        AND home_peer_id IS NOT NULL;

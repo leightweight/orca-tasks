@@ -964,7 +964,7 @@ func TestReconnectingResumesSharedProjects(t *testing.T) {
 
 	page := aliceB.get("/browse/OPS-1").body
 	if !strings.Contains(page, "While we were apart.") || !strings.Contains(page, "Back in touch.") {
-		t.Errorf("the copy didn't get the home's comments after reconnecting: %.3000s", page)
+		t.Errorf("the copy didn't get the home's comments after reconnecting: %.3000s", page[strings.Index(page, "<main"):])
 	}
 }
 
@@ -1245,5 +1245,51 @@ func TestRevokingAShareAfterAMoveReachesTheOldHome(t *testing.T) {
 
 	if r := tyler.get("/shared/" + shareID); r.status != http.StatusNotFound {
 		t.Errorf("the guest's page on the old home after revoking on the new one: status %d, want 404", r.status)
+	}
+}
+
+func TestAFailedDownloadWaitsBeforeTheNextTry(t *testing.T) {
+	t.Parallel()
+
+	a, b, aliceA, _ := sharedProject(t)
+
+	path := attach(t, a, aliceA, "OPS-1", "notes.txt")
+	id, err := strconv.ParseInt(strings.Split(path, "/")[3], 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a.app.Federation.Deliver(testutil.Context(t))
+
+	// The home lost the file, so the download fails.
+	if err := a.app.Files.Remove(id); err != nil {
+		t.Fatal(err)
+	}
+
+	b.app.Federation.FetchAttachments(testutil.Context(t))
+
+	waiting := func() int {
+		t.Helper()
+
+		rows, err := b.store.UnfetchedAttachments(testutil.Context(t), db.UnfetchedAttachmentsParams{
+			RetryBefore: b.clock.Now().Add(-10 * time.Minute), MaxAttachments: 20,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return len(rows)
+	}
+
+	if n := waiting(); n != 0 {
+		t.Errorf("%d attachments to download right after one failed, want 0", n)
+	}
+
+	b.clock.mu.Lock()
+	b.clock.now = b.clock.now.Add(11 * time.Minute)
+	b.clock.mu.Unlock()
+
+	if n := waiting(); n != 1 {
+		t.Errorf("%d attachments to download ten minutes after one failed, want 1", n)
 	}
 }

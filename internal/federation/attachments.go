@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -241,10 +242,13 @@ func (f *Federation) serveAttachment(w http.ResponseWriter, r *http.Request) {
 	f.sendFile(w, a)
 }
 
+// fetchRetry is how long a download that failed waits before the next try.
+const fetchRetry = 10 * time.Minute
+
 // FetchAttachments downloads the files of attachments a replica has the rows
 // of, checking each against its digest.
 func (f *Federation) FetchAttachments(ctx context.Context) {
-	missing, err := f.Store.UnfetchedAttachments(ctx, 20)
+	missing, err := f.Store.UnfetchedAttachments(ctx, db.UnfetchedAttachmentsParams{RetryBefore: f.Now().Add(-fetchRetry), MaxAttachments: 20})
 	if err != nil {
 		if ctx.Err() == nil {
 			f.Log.Error("finding attachments to download", "error", err)
@@ -257,7 +261,7 @@ func (f *Federation) FetchAttachments(ctx context.Context) {
 		if err := f.fetchAttachment(ctx, row); err != nil && ctx.Err() == nil {
 			f.Log.Warn("downloading an attachment from its home", "attachment", row.ID, "error", err)
 
-			if err := f.Store.SetAttachmentFetchFailed(ctx, row.ID); err != nil {
+			if err := f.Store.SetAttachmentFetchFailed(ctx, db.SetAttachmentFetchFailedParams{ID: row.ID, Now: f.Now()}); err != nil {
 				f.Log.Warn("recording a failed download", "attachment", row.ID, "error", err)
 			}
 		}

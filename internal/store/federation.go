@@ -176,24 +176,18 @@ func logEvent(ctx context.Context, q *db.Queries, projectID int64, e Event) erro
 		return err
 	}
 
-	logged, err := q.AppendProjectLog(ctx, db.AppendProjectLogParams{ProjectID: projectID, Origin: origin(ctx), Event: payload})
+	row, err := q.AppendProjectLog(ctx, db.AppendProjectLogParams{ProjectID: projectID, Origin: origin(ctx), Event: payload})
 	if err != nil {
 		return err
 	}
 
-	// Nothing logged: the project isn't federated, or it moved to another
-	// server while this change waited for its lock, and the change belongs
-	// there now.
-	if logged == 0 {
-		project, err := q.GetProject(ctx, projectID)
-		if err != nil {
-			return err
-		}
+	// The project moved to another server while this change waited for its
+	// lock, so the change belongs there now.
+	if row.Replica {
+		return ErrReplica
+	}
 
-		if project.HomePeerID != nil {
-			return ErrReplica
-		}
-
+	if row.Logged == 0 {
 		return nil
 	}
 

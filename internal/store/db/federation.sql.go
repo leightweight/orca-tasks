@@ -45,7 +45,7 @@ func (q *Queries) AnswerInvite(ctx context.Context, id int64) (int64, error) {
 	return result.RowsAffected(), nil
 }
 
-const appendProjectLog = `-- name: AppendProjectLog :execrows
+const appendProjectLog = `-- name: AppendProjectLog :one
 WITH next AS (
         UPDATE  projects
         SET     log_seq = log_seq + 1
@@ -58,20 +58,42 @@ WITH next AS (
                             FROM    project_followers   f
                             WHERE   f.project_id = $1
                         )
+                    OR  EXISTS (
+                            SELECT  1
+                            FROM        memberships m
+                            INNER JOIN  principals  u   ON  u.id = m.principal_id
+                            WHERE   m.project_id = $1
+                                    AND m.removed_at IS NULL
+                                    AND u.peer_id IS NOT NULL
+                        )
                 )
         RETURNING
             log_seq
     )
-INSERT INTO project_log
-    (project_id
-    ,seq
-    ,origin
-    ,event)
-SELECT   $1
-        ,next.log_seq
-        ,$2
-        ,$3
-FROM    next
+    ,logged AS (
+        INSERT INTO project_log
+            (project_id
+            ,seq
+            ,origin
+            ,event)
+        SELECT   $1
+                ,next.log_seq
+                ,$2
+                ,$3
+        FROM    next
+        RETURNING
+            seq
+    )
+SELECT   (SELECT COUNT(*) FROM logged)::BIGINT  AS  logged
+        ,COALESCE(
+             (
+                SELECT  p.home_peer_id IS NOT NULL
+                FROM    projects    p
+                WHERE   p.id = $1
+                FOR SHARE
+             )
+            ,FALSE
+         )::BOOLEAN                             AS  replica
 `
 
 type AppendProjectLogParams struct {
@@ -80,16 +102,23 @@ type AppendProjectLogParams struct {
 	Event     []byte
 }
 
-// Logs a change to a project, if this server is its home and another server
-// follows it, or ever did, so a server that follows it again later gets what
-// it missed. The project's row lock orders the log the way the changes
-// happened.
-func (q *Queries) AppendProjectLog(ctx context.Context, arg AppendProjectLogParams) (int64, error) {
-	result, err := q.db.Exec(ctx, appendProjectLog, arg.ProjectID, arg.Origin, arg.Event)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+type AppendProjectLogRow struct {
+	Logged  int64
+	Replica bool
+}
+
+// Logs a change to a project, if this server is its home and it is
+// federated: another server follows it, or ever did, or someone on another
+// server is a member, so a server that follows it again later gets what it
+// missed. The project's row lock orders the log the way the changes
+// happened. It also says whether the project is a replica now, which it can
+// become while the change waits for the lock, as it moves. Locking the row
+// to read that sees the latest version rather than the statement's snapshot.
+func (q *Queries) AppendProjectLog(ctx context.Context, arg AppendProjectLogParams) (AppendProjectLogRow, error) {
+	row := q.db.QueryRow(ctx, appendProjectLog, arg.ProjectID, arg.Origin, arg.Event)
+	var i AppendProjectLogRow
+	err := row.Scan(&i.Logged, &i.Replica)
+	return i, err
 }
 
 const becomeHome = `-- name: BecomeHome :exec
@@ -2597,12 +2626,17 @@ func (q *Queries) SentInvites(ctx context.Context, projectID *int64) ([]SentInvi
 
 const setAttachmentFetchFailed = `-- name: SetAttachmentFetchFailed :exec
 UPDATE  attachments
-SET     fetch_failed_at = NOW()
-WHERE   id = $1
+SET     fetch_failed_at = $1::TIMESTAMPTZ
+WHERE   id = $2
 `
 
-func (q *Queries) SetAttachmentFetchFailed(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, setAttachmentFetchFailed, id)
+type SetAttachmentFetchFailedParams struct {
+	Now time.Time
+	ID  int64
+}
+
+func (q *Queries) SetAttachmentFetchFailed(ctx context.Context, arg SetAttachmentFetchFailedParams) error {
+	_, err := q.db.Exec(ctx, setAttachmentFetchFailed, arg.Now, arg.ID)
 	return err
 }
 
@@ -2738,6 +2772,25 @@ type SetProjectMirrorParams struct {
 
 func (q *Queries) SetProjectMirror(ctx context.Context, arg SetProjectMirrorParams) error {
 	_, err := q.db.Exec(ctx, setProjectMirror, arg.Mirror, arg.ID)
+	return err
+}
+
+const setReplicaHomeURL = `-- name: SetReplicaHomeURL :exec
+UPDATE  projects
+SET     home_url = $1
+WHERE   id = $2
+        AND home_peer_id IS NOT NULL
+`
+
+type SetReplicaHomeURLParams struct {
+	HomeUrl *string
+	ID      int64
+}
+
+// Moves a read-only copy aside while a fresh copy of its project downloads,
+// or back if the download fails.
+func (q *Queries) SetReplicaHomeURL(ctx context.Context, arg SetReplicaHomeURLParams) error {
+	_, err := q.db.Exec(ctx, setReplicaHomeURL, arg.HomeUrl, arg.ID)
 	return err
 }
 
@@ -3061,13 +3114,18 @@ WHERE   a.object_url IS NOT NULL
         AND a.fetched_at IS NULL
         AND (
             a.fetch_failed_at IS NULL
-            OR  a.fetch_failed_at < NOW() - INTERVAL '10 minutes'
+            OR  a.fetch_failed_at < $1::TIMESTAMPTZ
         )
         AND p.home_peer_id IS NOT NULL
         AND p.detached_at IS NULL
 ORDER BY a.id
-LIMIT   $1
+LIMIT   $2
 `
+
+type UnfetchedAttachmentsParams struct {
+	RetryBefore    time.Time
+	MaxAttachments int32
+}
 
 type UnfetchedAttachmentsRow struct {
 	ID            int64
@@ -3087,9 +3145,10 @@ type UnfetchedAttachmentsRow struct {
 }
 
 // Attachments a replica has the rows of but not the files, oldest first. One
-// whose download failed waits ten minutes, so it doesn't hold up the rest.
-func (q *Queries) UnfetchedAttachments(ctx context.Context, maxAttachments int32) ([]UnfetchedAttachmentsRow, error) {
-	rows, err := q.db.Query(ctx, unfetchedAttachments, maxAttachments)
+// whose download failed waits until retry_before passes the failure, so it
+// doesn't hold up the rest.
+func (q *Queries) UnfetchedAttachments(ctx context.Context, arg UnfetchedAttachmentsParams) ([]UnfetchedAttachmentsRow, error) {
+	rows, err := q.db.Query(ctx, unfetchedAttachments, arg.RetryBefore, arg.MaxAttachments)
 	if err != nil {
 		return nil, err
 	}

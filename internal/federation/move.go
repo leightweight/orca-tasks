@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,6 +21,15 @@ import (
 // replica of the new one, and tells the other replicas where the project
 // went. A comment, attachment, or share keeps the URL it had, which is its
 // name on every server.
+
+const (
+	// moveTimeout bounds a move, which carries on after the request that
+	// asked for it ends.
+	moveTimeout = time.Minute
+
+	// lockedDelivery bounds delivering while the project is locked.
+	lockedDelivery = 5 * time.Second
+)
 
 // moveDoc is the object of a Move: the new home's base URL, the project's
 // URL there for the replicas that switch to it, and the last change, which
@@ -67,6 +77,16 @@ func (f *Federation) MoveProject(ctx context.Context, project db.Project, peerID
 
 	var seq int64
 
+	// Every replica needs every change, since the new home's log starts
+	// after them. Most of the waiting happens here, before the project is
+	// locked.
+	f.deliverProject(ctx, project.ID)
+
+	// Once the new home takes the project, the rest has to finish even if
+	// the person who asked goes away, or two servers would each be its home.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), moveTimeout)
+	defer cancel()
+
 	// The project stays locked from the check that every replica is caught
 	// up until it is a replica here, so no change logs in between. A change
 	// that waits for the lock then finds the project moved and fails, and a
@@ -83,13 +103,21 @@ func (f *Federation) MoveProject(ctx context.Context, project db.Project, peerID
 
 		seq = current.LogSeq
 
-		// Every replica needs every change, since the new home's log starts
-		// after them.
-		f.Deliver(ctx)
-
 		lagging, err := q.LaggingFollowers(ctx, project.ID)
 		if err != nil {
 			return err
+		}
+
+		// Something changed since delivering, so deliver it, briefly, since
+		// the project's writes wait meanwhile.
+		if len(lagging) > 0 {
+			deliverCtx, done := context.WithTimeout(ctx, lockedDelivery)
+			f.deliverProject(deliverCtx, project.ID)
+			done()
+
+			if lagging, err = q.LaggingFollowers(ctx, project.ID); err != nil {
+				return err
+			}
 		}
 
 		if len(lagging) > 0 {

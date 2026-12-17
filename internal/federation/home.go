@@ -145,19 +145,24 @@ func (f *Federation) acceptInvite(ctx context.Context, peer db.Peer, a Activity)
 		return http.StatusOK, Answer{Type: "Accept", Object: a.ID, Result: invite.ProjectUrl}, nil
 	}
 
-	// Following first means the new member's arrival is in the log the
-	// replica reads after its snapshot. The invitation counts as answered only
-	// once the member is added, so a failure leaves it for the replica to
-	// send again.
-	if err := f.Store.AddFollower(ctx, db.AddFollowerParams{ProjectID: *invite.ProjectID, PeerID: peer.ID}); err != nil {
-		return 0, nil, err
-	}
-
+	// The member comes first, so a failure leaves nothing following the
+	// project for them and the invitation unanswered, for the replica to send
+	// again. The replica downloads the project afterwards, so its snapshot has
+	// the new member.
 	if _, err := f.Store.AddMember(ctx, *invite.ProjectID, invitee.ID, invite.Role); err != nil {
 		return 0, nil, err
 	}
 
-	if _, err := f.Store.AnswerInvite(ctx, invite.ID); err != nil {
+	err = f.Store.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		if err := q.AddFollower(ctx, db.AddFollowerParams{ProjectID: *invite.ProjectID, PeerID: peer.ID}); err != nil {
+			return err
+		}
+
+		_, err := q.AnswerInvite(ctx, invite.ID)
+
+		return err
+	})
+	if err != nil {
 		return 0, nil, err
 	}
 
