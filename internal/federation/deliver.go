@@ -37,6 +37,7 @@ func (f *Federation) Run(ctx context.Context) {
 
 	for {
 		f.Deliver(ctx)
+		f.SendQueued(ctx)
 		f.FetchAttachments(ctx)
 
 		select {

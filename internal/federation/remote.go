@@ -23,18 +23,45 @@ var _ store.Remote = (*Federation)(nil)
 // doesn't answer makes ErrHomeUnreachable; one that refuses the change makes
 // a store error the caller can show.
 func (f *Federation) send(ctx context.Context, project db.Project, actor int64, kind string, object any) (Answer, error) {
-	principal, err := f.membershipPrincipal(ctx, actor)
+	a, _, err := f.memberActivity(ctx, project, actor, kind, object)
 	if err != nil {
 		return Answer{}, err
 	}
 
-	return f.sendAs(ctx, project, f.UserActor(principal.Username), kind, object)
+	return f.postChange(ctx, project, a)
 }
 
-// sendAs is send for an actor URL, such as this server's own actor sending a
-// guest's comment.
-func (f *Federation) sendAs(ctx context.Context, project db.Project, actor, kind string, object any) (Answer, error) {
+// memberActivity is a change a member makes, and the principal behind the
+// membership.
+func (f *Federation) memberActivity(ctx context.Context, project db.Project, actor int64, kind string, object any) (Activity, db.Principal, error) {
+	principal, err := f.membershipPrincipal(ctx, actor)
+	if err != nil {
+		return Activity{}, principal, err
+	}
+
+	a, err := f.newActivity(project, f.UserActor(principal.Username), kind, object)
+
+	return a, principal, err
+}
+
+func (f *Federation) newActivity(project db.Project, actor, kind string, object any) (Activity, error) {
 	if project.HomeUrl == nil || project.HomePeerID == nil {
+		return Activity{}, store.ErrReplica
+	}
+
+	payload, err := json.Marshal(object)
+	if err != nil {
+		return Activity{}, err
+	}
+
+	return Activity{Context: activityStreams, ID: f.newID(), Type: kind, Actor: actor, Target: *project.HomeUrl, Object: payload}, nil
+}
+
+// postChange sends an activity to the project's home and applies its answer. It
+// asks for the entries after the last one the replica applied, so the
+// answer brings the replica up to date.
+func (f *Federation) postChange(ctx context.Context, project db.Project, a Activity) (Answer, error) {
+	if project.HomePeerID == nil {
 		return Answer{}, store.ErrReplica
 	}
 
@@ -47,34 +74,23 @@ func (f *Federation) sendAs(ctx context.Context, project db.Project, actor, kind
 		return Answer{}, store.ErrHomeUnreachable
 	}
 
-	payload, err := json.Marshal(object)
-	if err != nil {
-		return Answer{}, err
-	}
-
-	activity := Activity{
-		Context: activityStreams,
-		ID:      f.newID(),
-		Type:    kind,
-		Actor:   actor,
-		Target:  *project.HomeUrl,
-		Since:   project.LogSeq,
-		Object:  payload,
-	}
+	a.Since = project.LogSeq
 
 	ctx, cancel := context.WithTimeout(ctx, replicaTimeout)
 	defer cancel()
 
 	var answer Answer
 
-	err = f.Do(ctx, http.MethodPost, peer.BaseUrl+"/federation/inbox", activity, &answer)
+	err = f.Do(ctx, http.MethodPost, peer.BaseUrl+"/federation/inbox", a, &answer)
 
-	var remote *RemoteError
-
-	var netErr net.Error
+	var (
+		remote  *RemoteError
+		netErr  net.Error
+		offline *ErrLocalOffline
+	)
 
 	switch {
-	case errors.As(err, &netErr), errors.Is(err, context.DeadlineExceeded):
+	case errors.As(err, &netErr), errors.As(err, &offline), errors.Is(err, context.DeadlineExceeded), errors.Is(err, errDisconnected):
 		return Answer{}, store.ErrHomeUnreachable
 	case errors.As(err, &remote) && remote.Status >= 500:
 		return Answer{}, store.ErrHomeUnreachable
@@ -85,6 +101,39 @@ func (f *Federation) sendAs(ctx context.Context, project db.Project, actor, kind
 	}
 
 	return f.finish(ctx, project, answer)
+}
+
+// queued says who made a change that may wait for its home, and what it is,
+// for showing it while it waits.
+type queued struct {
+	kind      string
+	issueID   int64
+	principal *int64
+	share     *int64
+}
+
+// postOrQueue is postChange for a change that may wait: when the home can't be
+// reached and the caller allows it, the change waits here, and postOrQueue
+// returns ErrQueued.
+func (f *Federation) postOrQueue(ctx context.Context, project db.Project, a Activity, q queued) error {
+	_, err := f.postChange(ctx, project, a)
+	if !errors.Is(err, store.ErrHomeUnreachable) || !store.QueueAllowed(ctx) {
+		return err
+	}
+
+	data, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+
+	if _, err := f.Store.InsertPendingChange(ctx, db.InsertPendingChangeParams{
+		ActivityID: a.ID, ProjectID: project.ID, IssueID: &q.issueID, PrincipalID: q.principal, ShareID: q.share,
+		Kind: q.kind, Activity: data, ExpiresAt: f.Now().Add(queueLifetime),
+	}); err != nil {
+		return err
+	}
+
+	return store.ErrQueued
 }
 
 // finish applies a home's answer to a change, and turns a rejection into the
@@ -222,9 +271,12 @@ func (f *Federation) UpdateIssue(ctx context.Context, project db.Project, actor 
 		e.CommentID = f.base() + "/federation/notes/" + newToken()
 	}
 
-	_, err := f.send(ctx, project, actor, "Update", e)
+	a, principal, err := f.memberActivity(ctx, project, actor, "Update", e)
+	if err != nil {
+		return err
+	}
 
-	return err
+	return f.postOrQueue(ctx, project, a, queued{kind: "edit", issueID: issue.ID, principal: &principal.ID})
 }
 
 // AddComment sends a comment to the project's home. The comment's URL is on
@@ -232,7 +284,12 @@ func (f *Federation) UpdateIssue(ctx context.Context, project db.Project, actor 
 func (f *Federation) AddComment(ctx context.Context, project db.Project, actor int64, issue db.Issue, body string) (db.Comment, error) {
 	note := Note{Type: "Note", ID: f.base() + "/federation/notes/" + newToken(), Number: issue.Number, Content: f.globalize(ctx, project, body)}
 
-	if _, err := f.send(ctx, project, actor, "Create", note); err != nil {
+	a, principal, err := f.memberActivity(ctx, project, actor, "Create", note)
+	if err != nil {
+		return db.Comment{}, err
+	}
+
+	if err := f.postOrQueue(ctx, project, a, queued{kind: "comment", issueID: issue.ID, principal: &principal.ID}); err != nil {
 		return db.Comment{}, err
 	}
 

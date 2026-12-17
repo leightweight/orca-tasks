@@ -281,6 +281,8 @@ func (f *Federation) receiveAnnounce(ctx context.Context, peer db.Peer, a Activi
 		return 0, nil, err
 	}
 
+	f.homeBack(ctx, peer)
+
 	return http.StatusOK, nil, nil
 }
 

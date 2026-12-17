@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/yuin/goldmark/v2/parser"
 	"github.com/yuin/goldmark/v2/renderer/html"
 
+	"github.com/leightweight/orca-tasks/internal/federation"
 	"github.com/leightweight/orca-tasks/internal/store"
 	"github.com/leightweight/orca-tasks/internal/store/db"
 )
@@ -51,6 +53,11 @@ type issuePage struct {
 	Attachments []attachmentLink
 	Comments    []commentView
 
+	// Waiting are changes made here that wait for the project's home, which
+	// couldn't be reached, and Home is that server.
+	Waiting []waitingView
+	Home    string
+
 	// Sharing shows the Share button, except on a local server that isn't
 	// connected to a public one, which could serve its links.
 	Sharing bool
@@ -67,6 +74,46 @@ type attachmentLink struct {
 	Name string
 	URL  string
 	Size int64
+}
+
+// waitingView is a change waiting for the project's home, or one it never
+// took, with why.
+type waitingView struct {
+	ID       int64
+	Author   string
+	Created  time.Time
+	Fields   string
+	Comment  template.HTML
+	Rejected bool
+	Reason   string
+	Mine     bool
+}
+
+// waitingViews turns waiting changes into what a page shows. mine says which
+// the viewer made.
+func waitingViews(changes []db.PendingChange, author func(db.PendingChange) string, mine func(db.PendingChange) bool) []waitingView {
+	views := make([]waitingView, 0, len(changes))
+
+	for _, c := range changes {
+		comment, fields := federation.QueuedChange(c.Activity)
+
+		v := waitingView{
+			ID: c.ID, Author: author(c), Created: c.CreatedAt, Fields: strings.Join(fields, ", "),
+			Rejected: c.State == "rejected", Mine: mine(c),
+		}
+
+		if comment != "" {
+			v.Comment = markdown(comment)
+		}
+
+		if c.Reason != nil {
+			v.Reason = *c.Reason
+		}
+
+		views = append(views, v)
+	}
+
+	return views
 }
 
 type commentView struct {
@@ -190,6 +237,11 @@ func (w *Web) browse(rw http.ResponseWriter, r *http.Request) {
 
 	page.Statuses, page.StatusID = w.Catalog.Statuses, i.StatusID
 
+	if page.Waiting, page.Home, err = w.waiting(ctx, i); err != nil {
+		w.serverError(rw, r, err)
+		return
+	}
+
 	members, err := w.Store.ListMembers(ctx, i.ProjectID)
 	if err != nil {
 		w.serverError(rw, r, err)
@@ -252,4 +304,62 @@ func (w *Web) browse(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	w.render(rw, r, http.StatusOK, "browse", fmt.Sprintf("%s-%d: %s", row.ProjectKey, i.Number, i.Summary), page)
+}
+
+// waiting is an issue's changes that wait for its home, and the home.
+func (w *Web) waiting(ctx context.Context, issue db.Issue) ([]waitingView, string, error) {
+	rows, err := w.Store.IssueQueuedChanges(ctx, &issue.ID)
+	if err != nil || len(rows) == 0 {
+		return nil, "", err
+	}
+
+	project, err := w.Store.GetProject(ctx, issue.ProjectID)
+	if err != nil {
+		return nil, "", err
+	}
+
+	changes := make([]db.PendingChange, 0, len(rows))
+	authors := make(map[int64]string, len(rows))
+
+	for _, row := range rows {
+		changes = append(changes, row.PendingChange)
+		authors[row.PendingChange.ID] = row.AuthorName
+	}
+
+	me := currentUser(ctx).ID
+	views := waitingViews(changes,
+		func(c db.PendingChange) string { return authors[c.ID] },
+		func(c db.PendingChange) bool { return c.PrincipalID != nil && *c.PrincipalID == me })
+
+	return views, homeHost(project), nil
+}
+
+// dismissWaiting withdraws a change that waits for the project's home, or
+// clears one the home never took. Only its author can.
+func (w *Web) dismissWaiting(rw http.ResponseWriter, r *http.Request) {
+	row, ok := w.visibleIssue(rw, r)
+	if !ok {
+		return
+	}
+
+	page := "/browse/" + issueKey(row)
+
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		w.notFound(rw, r)
+		return
+	}
+
+	n, err := w.Store.DismissQueuedChange(r.Context(), db.DismissQueuedChangeParams{ID: id, PrincipalID: &currentUser(r.Context()).ID})
+	if err != nil {
+		w.serverError(rw, r, err)
+		return
+	}
+
+	if n == 0 {
+		w.redirectError(rw, r, page, "That change was already delivered or cleared.")
+		return
+	}
+
+	w.redirect(rw, r, page, "Cleared the change. It won't reach the project's home.")
 }

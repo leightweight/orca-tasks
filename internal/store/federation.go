@@ -129,6 +129,27 @@ func WithOrigin(ctx context.Context, activityID string) context.Context {
 	return context.WithValue(ctx, originKey{}, activityID)
 }
 
+type queueKey struct{}
+
+// WithQueue lets a change to a replica wait for its home, when the home
+// can't be reached, rather than fail. The change then returns ErrQueued. The
+// web interface allows it, since its pages show what's waiting; the API
+// doesn't, so a caller like Orca never holds a key for an issue that doesn't
+// exist yet.
+func WithQueue(ctx context.Context) context.Context {
+	return context.WithValue(ctx, queueKey{}, true)
+}
+
+// QueueAllowed is whether a change made with ctx may wait for its home.
+func QueueAllowed(ctx context.Context) bool {
+	allowed, _ := ctx.Value(queueKey{}).(bool)
+	return allowed
+}
+
+// ErrQueued is a change to a replica that is waiting for its home, which
+// couldn't be reached. The replica sends it when the home answers.
+var ErrQueued = errors.New("the project's home server can't be reached right now, so this change is waiting here and goes there when it's back")
+
 func origin(ctx context.Context) *string {
 	if id, ok := ctx.Value(originKey{}).(string); ok {
 		return &id

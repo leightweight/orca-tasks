@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -221,6 +222,29 @@ func TestARemoteMemberWorksOnAReplica(t *testing.T) {
 	}
 }
 
+// editDescription changes OPS-1's description through its edit form,
+// leaving the other fields as they are.
+func editDescription(b *browser, description string) response {
+	b.site.t.Helper()
+
+	form := b.get("/browse/OPS-1/edit").body
+	values := url.Values{}
+
+	for _, m := range regexpFor(`<input[^>]*name="(was_[a-z]+|summary|labels)"[^>]*value="([^"]*)"`).FindAllStringSubmatch(form, -1) {
+		values.Set(m[1], m[2])
+	}
+
+	for _, field := range []string{"status", "type", "priority", "assignee", "parent"} {
+		if m := regexpFor(`name="was_` + field + `" value="([^"]*)"`).FindStringSubmatch(form); m != nil {
+			values.Set(field, m[1])
+		}
+	}
+
+	values.Set("description", description)
+
+	return b.post("/browse/OPS-1/edit", values)
+}
+
 func TestAStaleEditIsRejected(t *testing.T) {
 	t.Parallel()
 
@@ -228,23 +252,7 @@ func TestAStaleEditIsRejected(t *testing.T) {
 
 	edit := func(b *browser, description string) response {
 		t.Helper()
-
-		form := b.get("/browse/OPS-1/edit").body
-		values := url.Values{}
-
-		for _, m := range regexpFor(`<input[^>]*name="(was_[a-z]+|summary|labels)"[^>]*value="([^"]*)"`).FindAllStringSubmatch(form, -1) {
-			values.Set(m[1], m[2])
-		}
-
-		for _, field := range []string{"status", "type", "priority", "assignee", "parent"} {
-			if m := regexpFor(`name="was_` + field + `" value="([^"]*)"`).FindStringSubmatch(form); m != nil {
-				values.Set(field, m[1])
-			}
-		}
-
-		values.Set("description", description)
-
-		return b.post("/browse/OPS-1/edit", values)
+		return editDescription(b, description)
 	}
 
 	// Both start from the same description, and the home's edit lands first.
@@ -693,4 +701,85 @@ func TestAHostedProjectsShareLinksAreOnThePublicServer(t *testing.T) {
 	if page := alice.get("/browse/OPS-1").body; !strings.Contains(page, "Step 3 is unclear.") || !strings.Contains(page, "Tyler (Guest)") {
 		t.Errorf("the laptop doesn't have the guest's comment: %.3000s", page)
 	}
+}
+
+// downTransport fails every request, as though the other server were off.
+type downTransport struct{}
+
+func (downTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+}
+
+func TestChangesWaitWhileTheHomeIsUnreachable(t *testing.T) {
+	t.Parallel()
+
+	_, b, aliceA, aliceB := sharedProject(t)
+
+	// A guest of a share made on the replica comments while the home is down
+	// too.
+	link := createShare(t, aliceB, "Tyler", "30")
+	shareID := shareLinkPattern.FindStringSubmatch(`"` + link + `"`)[2]
+	tyler := b.browser()
+	tyler.get(link)
+
+	transport := b.app.Federation.Client.Transport
+	b.app.Federation.Client.Transport = downTransport{}
+
+	// A comment and an edit made on the replica wait for the home.
+	aliceB.expectRedirect(aliceB.post("/browse/OPS-1/comments", url.Values{"body": {"Written on the train."}}), "/browse/OPS-1#waiting")
+
+	if r := editDescription(aliceB, "Rotate only the staging keys."); r.status != http.StatusSeeOther || !strings.HasSuffix(r.location, "#waiting") {
+		t.Fatalf("the waiting edit: status %d, location %q", r.status, r.location)
+	}
+
+	tyler.expectRedirect(tyler.post("/shared/"+shareID+"/comments", url.Values{"body": {"Sent from the airport."}}), "/shared/"+shareID+"#waiting")
+
+	if page := tyler.get("/shared/" + shareID).body; !strings.Contains(page, "Sent from the airport.") || !strings.Contains(page, ">waiting</span>") {
+		t.Errorf("the guest doesn't see their waiting comment: %.4000s", page)
+	}
+
+	page := aliceB.get("/browse/OPS-1").body
+	waiting := strings.Count(page, ">waiting</span>")
+
+	if !strings.Contains(page, "Written on the train.") || !strings.Contains(page, "Changes the description.") || waiting != 3 {
+		t.Fatalf("the replica doesn't show the waiting changes: %.4000s", page)
+	}
+
+	// The home doesn't have them yet.
+	if page := aliceA.get("/browse/OPS-1").body; strings.Contains(page, "Written on the train.") {
+		t.Errorf("the home has the comment while it couldn't be reached: %.3000s", page)
+	}
+
+	// Meanwhile, the home's own edit changes the description first.
+	if r := editDescription(aliceA, "Rotate every key in the vault."); r.status != http.StatusSeeOther {
+		t.Fatalf("the home's edit: status %d", r.status)
+	}
+
+	b.app.Federation.Client.Transport = transport
+	b.app.Federation.SendQueued(testutil.Context(t))
+
+	// The comments reached the home, and the stale edit didn't.
+	for name, page := range map[string]string{"home": aliceA.get("/browse/OPS-1").body, "replica": aliceB.get("/browse/OPS-1").body} {
+		for _, want := range []string{"Written on the train.", "Sent from the airport.", "Rotate every key in the vault."} {
+			if !strings.Contains(page, want) {
+				t.Errorf("the %s doesn't have %q: %.4000s", name, want, page)
+			}
+		}
+	}
+
+	refused := "Someone changed this text on the project&#39;s home while this edit was waiting."
+
+	page = aliceB.get("/browse/OPS-1").body
+	if !strings.Contains(page, ">not delivered</span>") || !strings.Contains(page, refused) {
+		t.Fatalf("the replica doesn't show the edit the home refused: %.4000s", page)
+	}
+
+	// Its author clears it.
+	clear := find(t, regexpFor(`action="(/browse/OPS-1/waiting/\d+/dismiss)"`), page)
+	aliceB.expectRedirect(aliceB.post(clear, nil), "/browse/OPS-1")
+
+	if page := aliceB.get("/browse/OPS-1").body; strings.Contains(page, "Changes for") {
+		t.Errorf("the cleared change still shows: %.4000s", page)
+	}
+
 }

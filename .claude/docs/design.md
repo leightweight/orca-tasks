@@ -375,7 +375,18 @@ A replica that misses some entries fetches them from `/federation/projects/{id}/
 A change made on a replica, through the web interface, the API, or the CLI, goes to the home first.
 The home checks the actor's membership and role, applies the change under the same locks as a local one, and answers with every entry the replica hasn't applied, the change included.
 The replica applies them before the request returns, so the person sees their change at once, and a new issue gets its number from the home.
-A home that doesn't answer within five seconds fails the change with HTTP 503, and nothing is queued.
+A home that doesn't answer within five seconds fails the change through the API with HTTP 503, and nothing is queued, so a caller like Orca never holds a key for an issue that doesn't exist yet.
+
+In the web interface, a comment, a guest's comment, or an edit to an issue made while the home can't be reached waits on the replica instead.
+The replica doesn't apply it to its copy.
+The issue's page lists it under "Changes for" the home, as waiting, and the guest page lists a guest's own.
+The delivery loop sends a project's waiting changes in the order they were made, stopping at the first one the home still can't take, and tries again after 30 seconds, doubling up to 15 minutes.
+They go at once when the home is evidently back: a local server reconnects, or the home sends the replica changes.
+The home applies each like any change and answers with the entries the replica is missing, and the replica applies them.
+A home that already applied a change, because the replica never heard its answer, finds it in its log by the activity ID and doesn't apply it twice.
+A change the home refuses, such as an edit to text someone changed meanwhile, or one that waited a week, stays listed as not delivered with why, until its author clears it.
+Its author can also withdraw one that is still waiting.
+Creating or deleting an issue, attachments, and shares still need the home.
 
 An edit to a summary or description carries the text it replaced.
 If the home's text has changed since, the home refuses the edit, the replica shows "Someone changed this text since you started editing it", and the replica has the newer text once it applies the answer.
@@ -795,7 +806,7 @@ Tables:
 - `project_followers`: the servers that follow each project, the last change each received, and whether it keeps a mirror.
 - A replica's row in `projects` has its home's peer and URL, the last log entry it applied, when and why it stopped following, and whether it is a mirror.
 - `federation_invites`: invitations a home sent or a user received.
-- `pending_changes`: reserved for changes a replica queues while its home is unreachable.
+- `pending_changes`: comments and edits a replica holds for its home, with the activity, the author or the guest's share, the attempts, the next try, the expiry, and why the home refused one.
 - `comments` and `attachments` have an `object_url` naming the copy on the server that made them, and a guest's comment from another server keeps the guest's name.
 
 Creating an issue increments the project's `next_number` with `UPDATE ... RETURNING` in the same transaction as the insert.
@@ -962,7 +973,7 @@ Renovate opens dependency updates weekly.
 - Watchers, issue links other than parents, and editing or deleting comments.
 - Saved filters.
 - Translating JQL to SQL.
-- The rest of [the federation proposal](federation.md): queueing changes while a replica's home is unreachable, leaving a project from a replica, and moving or forking a project.
+- The rest of [the federation proposal](federation.md): leaving a project from a replica, and moving or forking a project.
 
 ## Open risks
 

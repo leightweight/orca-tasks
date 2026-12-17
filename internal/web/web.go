@@ -231,6 +231,7 @@ func (w *Web) Register(mux *http.ServeMux) error {
 	page("POST /browse/{key}/status", w.signedIn(w.moveTask))
 	page("POST /browse/{key}/assignee", w.signedIn(w.assignTask))
 	page("POST /browse/{key}/comments", w.signedIn(w.commentOnTask))
+	page("POST /browse/{key}/waiting/{id}/dismiss", w.signedIn(w.dismissWaiting))
 	page("POST /browse/{key}/attachments", w.signedIn(w.attachToTask))
 	page("GET /browse/{key}/delete", w.signedIn(w.confirmDeleteTask))
 	page("POST /browse/{key}/delete", w.signedIn(w.deleteTask))
@@ -292,6 +293,25 @@ func (w *Web) parseTemplates() error {
 			return false
 		},
 		"bytes": func(n int64) string { return humanize.IBytes(uint64(max(n, 0))) },
+		// dict passes several values to a template, as name and value pairs.
+		"dict": func(pairs ...any) (map[string]any, error) {
+			if len(pairs)%2 != 0 {
+				return nil, errors.New("dict takes name and value pairs")
+			}
+
+			m := make(map[string]any, len(pairs)/2)
+
+			for i := 0; i < len(pairs); i += 2 {
+				name, ok := pairs[i].(string)
+				if !ok {
+					return nil, errors.New("dict's names are strings")
+				}
+
+				m[name] = pairs[i+1]
+			}
+
+			return m, nil
+		},
 		// ago shows a time relative to now, with the exact time on hover.
 		"ago": func(t any) template.HTML {
 			switch t := t.(type) {

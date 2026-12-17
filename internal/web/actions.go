@@ -49,7 +49,14 @@ func (w *Web) moveTask(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	change := store.IssueChange{StatusID: &status.ID, Comment: strings.ReplaceAll(r.PostFormValue("comment"), "\r\n", "\n")}
-	if err := w.Store.UpdateIssue(r.Context(), w.Catalog, actor, row.Issue.ID, change); err != nil {
+
+	err = w.Store.UpdateIssue(store.WithQueue(r.Context()), w.Catalog, actor, row.Issue.ID, change)
+	if errors.Is(err, store.ErrQueued) && r.Header.Get("X-Requested-With") == "fetch" {
+		rw.WriteHeader(http.StatusAccepted)
+		return
+	}
+
+	if err != nil {
 		w.writeFailed(rw, r, page, err)
 		return
 	}
@@ -98,7 +105,7 @@ func (w *Web) assignTask(rw http.ResponseWriter, r *http.Request) {
 		change.Assignee = &store.Person{MembershipID: membership, Username: strings.ToLower(username)}
 	}
 
-	if err := w.Store.UpdateIssue(ctx, w.Catalog, actor, row.Issue.ID, change); err != nil {
+	if err := w.Store.UpdateIssue(store.WithQueue(ctx), w.Catalog, actor, row.Issue.ID, change); err != nil {
 		w.writeFailed(rw, r, page, err)
 		return
 	}
@@ -125,7 +132,7 @@ func (w *Web) commentOnTask(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	comment, err := w.Store.AddComment(r.Context(), actor, row.Issue, body)
+	comment, err := w.Store.AddComment(store.WithQueue(r.Context()), actor, row.Issue, body)
 	if err != nil {
 		w.writeFailed(rw, r, page+"#comment", err)
 		return

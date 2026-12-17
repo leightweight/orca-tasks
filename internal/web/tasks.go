@@ -418,7 +418,12 @@ func (w *Web) updateTask(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = w.Store.UpdateIssue(ctx, w.Catalog, actor.Membership.ID, row.Issue.ID, change)
+	err = w.Store.UpdateIssue(store.WithQueue(ctx), w.Catalog, actor.Membership.ID, row.Issue.ID, change)
+	if errors.Is(err, store.ErrQueued) {
+		w.redirect(rw, r, "/browse/"+key+"#waiting", capitalize(err.Error())+".")
+		return
+	}
+
 	if errors.Is(err, store.ErrParentCycle) {
 		w.renderTaskForm(rw, r, http.StatusBadRequest, row.ProjectKey, title,
 			form.Get("parent")+" is "+key+" or one of the tasks under it, so it can't be "+key+"'s parent.", form)

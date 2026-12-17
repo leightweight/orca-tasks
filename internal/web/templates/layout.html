@@ -110,6 +110,18 @@
   {{template "content" .}}
 {{end}}
 {{define "home"}}{{with homeHost .}} <span class="badge" data-variant="secondary" title="This project's home is {{.}}">{{.}}</span>{{end}}{{if .Mirror}} <span class="badge outline" title="This server keeps a copy for its home, which runs in local mode">hosted</span>{{end}}{{if .DetachedAt}} <span class="badge" data-variant="warning">read-only</span>{{end}}{{end}}
+{{define "waiting"}}<div class="waiting" id="waiting">
+  <h3>Changes for {{.Home}}</h3>
+  <p class="text-light small">These were made here while {{.Home}}, the project's home, couldn't be reached. Waiting ones go there when it's back. One it doesn't take stays here, with why, until its author clears it.</p>
+  {{$action := .Action}}
+  {{range .Changes}}<article class="comment waiting-change">
+    <header><strong>{{.Author}}</strong> · {{ago .Created}} {{if .Rejected}}<span class="badge" data-variant="danger">not delivered</span>{{else}}<span class="badge" data-variant="warning">waiting</span>{{end}}
+      {{if .Mine}}<form method="post" action="{{$action}}{{.ID}}/dismiss"><button class="small outline">{{if .Rejected}}Clear{{else}}Withdraw{{end}}</button></form>{{end}}</header>
+    {{with .Fields}}<p class="text-light small">Changes the {{.}}.</p>{{end}}
+    {{with .Comment}}<div class="markdown">{{.}}</div>{{end}}
+    {{with .Reason}}<p class="text-light small">{{.}}</p>{{end}}
+  </article>{{end}}
+</div>{{end}}
 {{define "role"}}{{if eq . "admin"}}<span class="badge outline">admin</span>{{else}}<span class="badge" data-variant="secondary">member</span>{{end}}{{end}}
 {{define "status"}}<span class="badge"{{if eq .Category "done"}} data-variant="success"{{else if eq .Category "indeterminate"}} data-variant="warning"{{else}} data-variant="secondary"{{end}}>{{.Status}}</span>{{end}}
 {{define "userBadges"}}{{if .SiteAdmin}} <span class="badge outline">admin</span>{{end}}{{if .DisabledAt}} <span class="badge" data-variant="secondary">disabled</span>{{end}}{{if not .PasswordHash}} <span class="badge" data-variant="warning">invited</span>{{end}}{{end}}

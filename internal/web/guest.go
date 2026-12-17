@@ -35,6 +35,7 @@ func (w *Web) registerGuest(mux *http.ServeMux, protect *http.CrossOriginProtect
 	guest("GET /s/{id}/{token}", w.openShare)
 	guest("GET /shared/{id}", w.guestTask)
 	guest("POST /shared/{id}/comments", w.guestComment)
+	guest("POST /shared/{id}/waiting/{change}/dismiss", w.guestDismissWaiting)
 }
 
 // noReferrer keeps a guest page's address out of the Referer header that
@@ -147,9 +148,10 @@ func (w *Web) openShare(rw http.ResponseWriter, r *http.Request) {
 type guestPage struct {
 	issuePage
 
-	Name   string
-	Action string
-	Body   string
+	Name    string
+	ShareID int64
+	Action  string
+	Body    string
 }
 
 // guestShare finds the share a guest page's path names, from its cookie.
@@ -225,6 +227,7 @@ func (w *Web) showGuestTask(rw http.ResponseWriter, r *http.Request, row db.GetS
 		Updated:     i.UpdatedAt,
 		Description: markdown(i.Description),
 		Name:        row.Share.Name,
+		ShareID:     row.Share.ID,
 		Action:      "/shared/" + strconv.FormatInt(row.Share.ID, 10) + "/comments",
 		Body:        body,
 	}
@@ -251,6 +254,26 @@ func (w *Web) showGuestTask(rw http.ResponseWriter, r *http.Request, row db.GetS
 		})
 	}
 
+	// The guest sees their own comments that wait for the project's home.
+	waiting, err := w.Store.ShareQueuedChanges(ctx, &row.Share.ID)
+	if err != nil {
+		w.guestError(rw, r, err)
+		return
+	}
+
+	if len(waiting) > 0 {
+		project, err := w.Store.GetProject(ctx, i.ProjectID)
+		if err != nil {
+			w.guestError(rw, r, err)
+			return
+		}
+
+		page.Home = homeHost(project)
+		page.Waiting = waitingViews(waiting,
+			func(db.PendingChange) string { return row.Share.Name + " (Guest)" },
+			func(db.PendingChange) bool { return true })
+	}
+
 	w.guestWrite(rw, r, status, "shared", key+": "+i.Summary, problem, page)
 }
 
@@ -268,7 +291,12 @@ func (w *Web) guestComment(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	comment, err := w.Store.AddGuestComment(r.Context(), row.Share, row.Issue, body)
+	comment, err := w.Store.AddGuestComment(store.WithQueue(r.Context()), row.Share, row.Issue, body)
+	if errors.Is(err, store.ErrQueued) {
+		http.Redirect(rw, r, "/shared/"+strconv.FormatInt(row.Share.ID, 10)+"#waiting", http.StatusSeeOther)
+		return
+	}
+
 	if store.IsFederationError(err) {
 		w.showGuestTask(rw, r, row, http.StatusServiceUnavailable,
 			"Your comment wasn't saved, because the server this task lives on can't be reached right now. Try again later.", body)
@@ -282,6 +310,28 @@ func (w *Web) guestComment(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	http.Redirect(rw, r, "/shared/"+strconv.FormatInt(row.Share.ID, 10)+"#comment-"+strconv.FormatInt(comment.ID, 10), http.StatusSeeOther)
+}
+
+// guestDismissWaiting withdraws a guest's comment that waits for the
+// project's home, or clears one it never took.
+func (w *Web) guestDismissWaiting(rw http.ResponseWriter, r *http.Request) {
+	row, ok := w.guestShare(rw, r)
+	if !ok {
+		return
+	}
+
+	id, err := strconv.ParseInt(r.PathValue("change"), 10, 64)
+	if err != nil {
+		w.linkGone(rw, r)
+		return
+	}
+
+	if _, err := w.Store.DismissQueuedChange(r.Context(), db.DismissQueuedChangeParams{ID: id, ShareID: &row.Share.ID}); err != nil {
+		w.guestError(rw, r, err)
+		return
+	}
+
+	http.Redirect(rw, r, "/shared/"+strconv.FormatInt(row.Share.ID, 10)+"#comments", http.StatusSeeOther)
 }
 
 // guestError logs an error and shows a generic page that links nowhere.

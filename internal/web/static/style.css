@@ -749,6 +749,27 @@ dl.fields + form {
   margin-block-end: var(--space-2);
 }
 
+/* Changes made on a replica that wait for the project's home. */
+.waiting {
+  border-top: 1px solid var(--border);
+  padding-block-start: var(--space-4);
+}
+
+.waiting h3 {
+  font-size: var(--text-6);
+  margin-block-end: var(--space-1);
+}
+
+.waiting-change > header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.waiting-change > header form {
+  margin-inline-start: auto;
+}
+
 /* Phones */
 
 @media (max-width: 768px) {

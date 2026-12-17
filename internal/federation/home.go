@@ -439,10 +439,20 @@ func (f *Federation) change(ctx context.Context, peer db.Peer, a Activity) (int,
 	ctx = store.WithOrigin(ctx, a.ID)
 	answer := Answer{Type: "Accept", Object: a.ID}
 
+	// A replica sends a waiting change again if it never heard the answer,
+	// and the home already has it.
+	applied, err := f.Store.LoggedOrigin(ctx, db.LoggedOriginParams{ProjectID: project.ID, Origin: &a.ID})
+	if err != nil {
+		return 0, nil, err
+	}
+
+	switch {
+	case applied:
+		// The answer's entries include it.
 	// A guest has no actor, so the server they used sends their comment.
-	if a.Type == "Create" && a.Actor == peer.BaseUrl+"/federation/actor" {
+	case a.Type == "Create" && a.Actor == peer.BaseUrl+"/federation/actor":
 		err = f.guestComment(ctx, peer, project, a)
-	} else {
+	default:
 		var (
 			principal  db.Principal
 			membership db.Membership

@@ -153,15 +153,16 @@ type PendingChange struct {
 	ActivityID    string
 	ProjectID     int64
 	IssueID       *int64
-	PrincipalID   int64
+	PrincipalID   *int64
 	Activity      []byte
-	Revert        []byte
 	State         string
 	Reason        *string
 	Attempts      int32
 	NextAttemptAt time.Time
 	ExpiresAt     time.Time
 	CreatedAt     time.Time
+	ShareID       *int64
+	Kind          string
 }
 
 type Principal struct {

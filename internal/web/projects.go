@@ -112,6 +112,13 @@ func (w *Web) adminMembership(rw http.ResponseWriter, r *http.Request) (db.GetMe
 // project, such as its home being unreachable, shows on the page the change
 // came from; anything else is a server error.
 func (w *Web) writeFailed(rw http.ResponseWriter, r *http.Request, back string, err error) {
+	if errors.Is(err, store.ErrQueued) {
+		page, _, _ := strings.Cut(back, "#")
+		w.redirect(rw, r, page+"#waiting", capitalize(err.Error())+".")
+
+		return
+	}
+
 	if store.IsFederationError(err) {
 		w.redirectError(rw, r, back, capitalize(err.Error())+".")
 		return

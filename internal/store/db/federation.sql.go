@@ -164,6 +164,26 @@ func (q *Queries) CreateHostInvite(ctx context.Context, arg CreateHostInvitePara
 	return i, err
 }
 
+const deferQueuedChanges = `-- name: DeferQueuedChanges :exec
+UPDATE  pending_changes
+SET      attempts           = attempts + 1
+        ,next_attempt_at    = $1
+WHERE   project_id = $2
+        AND state = 'pending'
+`
+
+type DeferQueuedChangesParams struct {
+	NextAttemptAt time.Time
+	ProjectID     int64
+}
+
+// The home still can't be reached, so a project's waiting changes try again
+// later.
+func (q *Queries) DeferQueuedChanges(ctx context.Context, arg DeferQueuedChangesParams) error {
+	_, err := q.db.Exec(ctx, deferQueuedChanges, arg.NextAttemptAt, arg.ProjectID)
+	return err
+}
+
 const deleteAttachmentByObjectURL = `-- name: DeleteAttachmentByObjectURL :exec
 DELETE
 FROM    attachments
@@ -187,6 +207,17 @@ func (q *Queries) DeleteHostInvite(ctx context.Context, id int64) error {
 	return err
 }
 
+const deleteQueuedChange = `-- name: DeleteQueuedChange :exec
+DELETE
+FROM    pending_changes
+WHERE   id = $1
+`
+
+func (q *Queries) DeleteQueuedChange(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, deleteQueuedChange, id)
+	return err
+}
+
 const detachReplica = `-- name: DetachReplica :exec
 UPDATE  projects
 SET      detached_at        = COALESCE(detached_at, NOW())
@@ -202,6 +233,32 @@ type DetachReplicaParams struct {
 func (q *Queries) DetachReplica(ctx context.Context, arg DetachReplicaParams) error {
 	_, err := q.db.Exec(ctx, detachReplica, arg.Reason, arg.ID)
 	return err
+}
+
+const dismissQueuedChange = `-- name: DismissQueuedChange :execrows
+DELETE
+FROM    pending_changes
+WHERE   id = $1
+        AND (
+            principal_id = $2
+            OR  share_id = $3
+        )
+`
+
+type DismissQueuedChangeParams struct {
+	ID          int64
+	PrincipalID *int64
+	ShareID     *int64
+}
+
+// Someone withdrawing their waiting change, or clearing one that wasn't
+// delivered. Only its author can.
+func (q *Queries) DismissQueuedChange(ctx context.Context, arg DismissQueuedChangeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, dismissQueuedChange, arg.ID, arg.PrincipalID, arg.ShareID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const ensureMembership = `-- name: EnsureMembership :one
@@ -827,6 +884,71 @@ func (q *Queries) InsertPeer(ctx context.Context, arg InsertPeerParams) (Peer, e
 	return i, err
 }
 
+const insertPendingChange = `-- name: InsertPendingChange :one
+INSERT INTO pending_changes
+    (activity_id
+    ,project_id
+    ,issue_id
+    ,principal_id
+    ,share_id
+    ,kind
+    ,activity
+    ,expires_at)
+VALUES
+    ($1
+    ,$2
+    ,$3
+    ,$4
+    ,$5
+    ,$6
+    ,$7
+    ,$8)
+RETURNING
+    id, activity_id, project_id, issue_id, principal_id, activity, state, reason, attempts, next_attempt_at, expires_at, created_at, share_id, kind
+`
+
+type InsertPendingChangeParams struct {
+	ActivityID  string
+	ProjectID   int64
+	IssueID     *int64
+	PrincipalID *int64
+	ShareID     *int64
+	Kind        string
+	Activity    []byte
+	ExpiresAt   time.Time
+}
+
+func (q *Queries) InsertPendingChange(ctx context.Context, arg InsertPendingChangeParams) (PendingChange, error) {
+	row := q.db.QueryRow(ctx, insertPendingChange,
+		arg.ActivityID,
+		arg.ProjectID,
+		arg.IssueID,
+		arg.PrincipalID,
+		arg.ShareID,
+		arg.Kind,
+		arg.Activity,
+		arg.ExpiresAt,
+	)
+	var i PendingChange
+	err := row.Scan(
+		&i.ID,
+		&i.ActivityID,
+		&i.ProjectID,
+		&i.IssueID,
+		&i.PrincipalID,
+		&i.Activity,
+		&i.State,
+		&i.Reason,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+		&i.ShareID,
+		&i.Kind,
+	)
+	return i, err
+}
+
 const insertReplica = `-- name: InsertReplica :one
 INSERT INTO projects
     (key
@@ -912,6 +1034,59 @@ func (q *Queries) IsMirrored(ctx context.Context, projectID int64) (bool, error)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const issueQueuedChanges = `-- name: IssueQueuedChanges :many
+SELECT   pc.id, pc.activity_id, pc.project_id, pc.issue_id, pc.principal_id, pc.activity, pc.state, pc.reason, pc.attempts, pc.next_attempt_at, pc.expires_at, pc.created_at, pc.share_id, pc.kind
+        ,COALESCE(u.display_name, s.name || ' (Guest)')::TEXT   AS  author_name
+FROM        pending_changes pc
+LEFT JOIN   principals      u   ON  u.id = pc.principal_id
+LEFT JOIN   shares          s   ON  s.id = pc.share_id
+WHERE   pc.issue_id = $1
+ORDER BY pc.id
+`
+
+type IssueQueuedChangesRow struct {
+	PendingChange PendingChange
+	AuthorName    string
+}
+
+// An issue's waiting and undelivered changes, with who made each. The caller
+// has already found the issue among those it can see.
+func (q *Queries) IssueQueuedChanges(ctx context.Context, issueID *int64) ([]IssueQueuedChangesRow, error) {
+	rows, err := q.db.Query(ctx, issueQueuedChanges, issueID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []IssueQueuedChangesRow{}
+	for rows.Next() {
+		var i IssueQueuedChangesRow
+		if err := rows.Scan(
+			&i.PendingChange.ID,
+			&i.PendingChange.ActivityID,
+			&i.PendingChange.ProjectID,
+			&i.PendingChange.IssueID,
+			&i.PendingChange.PrincipalID,
+			&i.PendingChange.Activity,
+			&i.PendingChange.State,
+			&i.PendingChange.Reason,
+			&i.PendingChange.Attempts,
+			&i.PendingChange.NextAttemptAt,
+			&i.PendingChange.ExpiresAt,
+			&i.PendingChange.CreatedAt,
+			&i.PendingChange.ShareID,
+			&i.PendingChange.Kind,
+			&i.AuthorName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const issueState = `-- name: IssueState :one
@@ -1106,6 +1281,28 @@ func (q *Queries) LockReplica(ctx context.Context, id int64) (Project, error) {
 	return i, err
 }
 
+const loggedOrigin = `-- name: LoggedOrigin :one
+SELECT  EXISTS (
+            SELECT  1
+            FROM    project_log
+            WHERE   project_id = $1
+                    AND origin = $2
+        )
+`
+
+type LoggedOriginParams struct {
+	ProjectID int64
+	Origin    *string
+}
+
+// Whether a home already applied the change an activity made.
+func (q *Queries) LoggedOrigin(ctx context.Context, arg LoggedOriginParams) (bool, error) {
+	row := q.db.QueryRow(ctx, loggedOrigin, arg.ProjectID, arg.Origin)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const membershipPeople = `-- name: MembershipPeople :many
 SELECT   m.id                                   AS  membership_id
         ,m.role
@@ -1294,6 +1491,82 @@ func (q *Queries) ProjectMemberships(ctx context.Context, projectID int64) ([]in
 	return items, nil
 }
 
+const queuedChanges = `-- name: QueuedChanges :many
+SELECT  id, activity_id, project_id, issue_id, principal_id, activity, state, reason, attempts, next_attempt_at, expires_at, created_at, share_id, kind
+FROM    pending_changes
+WHERE   state = 'pending'
+        AND project_id IN (
+                SELECT  project_id
+                FROM    pending_changes
+                WHERE   state = 'pending'
+                        AND next_attempt_at <= $1::TIMESTAMPTZ
+            )
+ORDER BY project_id
+        ,id
+LIMIT   $2
+`
+
+type QueuedChangesParams struct {
+	Now        time.Time
+	MaxChanges int32
+}
+
+// The waiting changes of every project that has one due, in the order they
+// were made, so a project's changes reach its home in order.
+func (q *Queries) QueuedChanges(ctx context.Context, arg QueuedChangesParams) ([]PendingChange, error) {
+	rows, err := q.db.Query(ctx, queuedChanges, arg.Now, arg.MaxChanges)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PendingChange{}
+	for rows.Next() {
+		var i PendingChange
+		if err := rows.Scan(
+			&i.ID,
+			&i.ActivityID,
+			&i.ProjectID,
+			&i.IssueID,
+			&i.PrincipalID,
+			&i.Activity,
+			&i.State,
+			&i.Reason,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+			&i.ShareID,
+			&i.Kind,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const readyQueuedChanges = `-- name: ReadyQueuedChanges :exec
+UPDATE  pending_changes
+SET     next_attempt_at = NOW()
+WHERE   state = 'pending'
+        AND next_attempt_at > NOW()
+        AND project_id IN (
+                SELECT  id
+                FROM    projects
+                WHERE   home_peer_id = $1
+            )
+`
+
+// A home that answers again gets its projects' waiting changes straight
+// away, rather than at their next try.
+func (q *Queries) ReadyQueuedChanges(ctx context.Context, homePeerID *int64) error {
+	_, err := q.db.Exec(ctx, readyQueuedChanges, homePeerID)
+	return err
+}
+
 const receivedInvites = `-- name: ReceivedInvites :many
 SELECT  i.id, i.direction, i.activity_id, i.peer_id, i.principal_id, i.project_id, i.project_url, i.project_key, i.project_name, i.inviter, i.role, i.created_at, i.answered_at
 FROM        federation_invites  i
@@ -1339,6 +1612,23 @@ func (q *Queries) ReceivedInvites(ctx context.Context, principalID int64) ([]Fed
 		return nil, err
 	}
 	return items, nil
+}
+
+const rejectQueuedChange = `-- name: RejectQueuedChange :exec
+UPDATE  pending_changes
+SET      state  = 'rejected'
+        ,reason = $1
+WHERE   id = $2
+`
+
+type RejectQueuedChangeParams struct {
+	Reason *string
+	ID     int64
+}
+
+func (q *Queries) RejectQueuedChange(ctx context.Context, arg RejectQueuedChangeParams) error {
+	_, err := q.db.Exec(ctx, rejectQueuedChange, arg.Reason, arg.ID)
+	return err
 }
 
 const relinkComments = `-- name: RelinkComments :exec
@@ -1958,6 +2248,49 @@ type SetProjectMirrorParams struct {
 func (q *Queries) SetProjectMirror(ctx context.Context, arg SetProjectMirrorParams) error {
 	_, err := q.db.Exec(ctx, setProjectMirror, arg.Mirror, arg.ID)
 	return err
+}
+
+const shareQueuedChanges = `-- name: ShareQueuedChanges :many
+SELECT  id, activity_id, project_id, issue_id, principal_id, activity, state, reason, attempts, next_attempt_at, expires_at, created_at, share_id, kind
+FROM    pending_changes
+WHERE   share_id = $1
+ORDER BY id
+`
+
+// A guest's waiting and undelivered comments.
+func (q *Queries) ShareQueuedChanges(ctx context.Context, shareID *int64) ([]PendingChange, error) {
+	rows, err := q.db.Query(ctx, shareQueuedChanges, shareID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PendingChange{}
+	for rows.Next() {
+		var i PendingChange
+		if err := rows.Scan(
+			&i.ID,
+			&i.ActivityID,
+			&i.ProjectID,
+			&i.IssueID,
+			&i.PrincipalID,
+			&i.Activity,
+			&i.State,
+			&i.Reason,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+			&i.ShareID,
+			&i.Kind,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const snapshotAttachments = `-- name: SnapshotAttachments :many

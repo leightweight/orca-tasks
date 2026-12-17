@@ -38,6 +38,7 @@
       <h2>Comments</h2>
       {{range .Data.Comments}}<article class="comment" id="comment-{{.ID}}"><header><strong>{{.Author}}</strong> · {{ago .Created}}</header><div class="markdown">{{.Body}}</div></article>
       {{else}}<p>No comments yet.</p>{{end}}
+      {{with .Data.Waiting}}{{template "waiting" dict "Changes" . "Home" $.Data.Home "Action" (print "/browse/" $key "/waiting/")}}{{end}}
       <form method="post" action="/browse/{{$key}}/comments" class="stack-fields comment-form" id="comment">
         <div class="markdown-field">
           <div class="field-header">

@@ -783,3 +783,112 @@ ON CONFLICT (object_url) DO
 SELECT  *
 FROM    shares
 WHERE   object_url = @object_url;
+
+-- name: LoggedOrigin :one
+-- Whether a home already applied the change an activity made.
+SELECT  EXISTS (
+            SELECT  1
+            FROM    project_log
+            WHERE   project_id = @project_id
+                    AND origin = @origin
+        );
+
+-- name: InsertPendingChange :one
+INSERT INTO pending_changes
+    (activity_id
+    ,project_id
+    ,issue_id
+    ,principal_id
+    ,share_id
+    ,kind
+    ,activity
+    ,expires_at)
+VALUES
+    (@activity_id
+    ,@project_id
+    ,@issue_id
+    ,sqlc.narg(principal_id)
+    ,sqlc.narg(share_id)
+    ,@kind
+    ,@activity
+    ,@expires_at)
+RETURNING
+    *;
+
+-- name: QueuedChanges :many
+-- The waiting changes of every project that has one due, in the order they
+-- were made, so a project's changes reach its home in order.
+SELECT  *
+FROM    pending_changes
+WHERE   state = 'pending'
+        AND project_id IN (
+                SELECT  project_id
+                FROM    pending_changes
+                WHERE   state = 'pending'
+                        AND next_attempt_at <= @now::TIMESTAMPTZ
+            )
+ORDER BY project_id
+        ,id
+LIMIT   @max_changes;
+
+-- name: DeferQueuedChanges :exec
+-- The home still can't be reached, so a project's waiting changes try again
+-- later.
+UPDATE  pending_changes
+SET      attempts           = attempts + 1
+        ,next_attempt_at    = @next_attempt_at
+WHERE   project_id = @project_id
+        AND state = 'pending';
+
+-- name: RejectQueuedChange :exec
+UPDATE  pending_changes
+SET      state  = 'rejected'
+        ,reason = @reason
+WHERE   id = @id;
+
+-- name: DeleteQueuedChange :exec
+DELETE
+FROM    pending_changes
+WHERE   id = @id;
+
+-- name: IssueQueuedChanges :many
+-- An issue's waiting and undelivered changes, with who made each. The caller
+-- has already found the issue among those it can see.
+SELECT   sqlc.embed(pc)
+        ,COALESCE(u.display_name, s.name || ' (Guest)')::TEXT   AS  author_name
+FROM        pending_changes pc
+LEFT JOIN   principals      u   ON  u.id = pc.principal_id
+LEFT JOIN   shares          s   ON  s.id = pc.share_id
+WHERE   pc.issue_id = @issue_id
+ORDER BY pc.id;
+
+-- name: ShareQueuedChanges :many
+-- A guest's waiting and undelivered comments.
+SELECT  *
+FROM    pending_changes
+WHERE   share_id = @share_id
+ORDER BY id;
+
+-- name: DismissQueuedChange :execrows
+-- Someone withdrawing their waiting change, or clearing one that wasn't
+-- delivered. Only its author can.
+DELETE
+FROM    pending_changes
+WHERE   id = @id
+        AND (
+            principal_id = sqlc.narg(principal_id)
+            OR  share_id = sqlc.narg(share_id)
+        );
+
+-- name: ReadyQueuedChanges :exec
+-- A home that answers again gets its projects' waiting changes straight
+-- away, rather than at their next try.
+UPDATE  pending_changes
+SET     next_attempt_at = NOW()
+WHERE   state = 'pending'
+        AND next_attempt_at > NOW()
+        AND project_id IN (
+                SELECT  id
+                FROM    projects
+                WHERE   home_peer_id = @home_peer_id
+            );

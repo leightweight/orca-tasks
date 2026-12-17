@@ -62,6 +62,10 @@ func (e *ErrLocalOffline) Error() string {
 	return e.Name + " isn't connected right now; it connects whenever its server is running"
 }
 
+// errDisconnected is a request to a local server whose connection closed
+// before it answered.
+var errDisconnected = errors.New("the local server disconnected")
+
 var localNamePattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`)
 
 // localIdentity is how a local server is known once it connects to the
@@ -472,7 +476,7 @@ func (t *tunnel) do(req *http.Request) (*http.Response, error) {
 		return nil, ctx.Err()
 	case res, ok := <-answer:
 		if !ok {
-			return nil, errors.New("the local server disconnected")
+			return nil, errDisconnected
 		}
 
 		return &http.Response{
@@ -576,7 +580,7 @@ func (f *Federation) acceptTunnel(w http.ResponseWriter, r *http.Request) {
 	defer f.tunnels.remove(name, t)
 
 	f.Log.Info("local server connected", "name", name)
-	f.Wake()
+	f.homeBack(context.WithoutCancel(r.Context()), peer)
 
 	err = t.read(context.WithoutCancel(r.Context()))
 	f.Log.Info("local server disconnected", "name", name, "reason", websocket.CloseStatus(err))

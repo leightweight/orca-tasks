@@ -264,7 +264,12 @@ func (f *Federation) AddGuestComment(ctx context.Context, project db.Project, sh
 		Share: *share.ObjectUrl, Content: f.globalize(ctx, project, body),
 	}
 
-	if _, err := f.sendAs(ctx, project, f.ServerActor(), "Create", note); err != nil {
+	a, err := f.newActivity(project, f.ServerActor(), "Create", note)
+	if err != nil {
+		return db.Comment{}, err
+	}
+
+	if err := f.postOrQueue(ctx, project, a, queued{kind: "comment", issueID: issue.ID, share: &share.ID}); err != nil {
 		return db.Comment{}, err
 	}
 
