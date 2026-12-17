@@ -350,7 +350,7 @@ func (a *applier) principal(ctx context.Context, p *Person) (db.Principal, error
 	}
 
 	username := RemoteUsername(p.Username, p.Host)
-	name := cmpOr(p.Name, p.Username)
+	name := remoteDisplayName(cmpOr(p.Name, p.Username), p.Host)
 
 	if p.Owner == nil {
 		return a.q.UpsertRemoteUser(ctx, db.UpsertRemoteUserParams{Username: username, DisplayName: name, PeerID: &peerID, ActorUrl: &p.ID})

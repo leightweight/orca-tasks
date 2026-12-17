@@ -258,7 +258,7 @@ func (f *Federation) recordRemoteActor(ctx context.Context, peer db.Peer, actorU
 	if actor.AttributedTo == "" {
 		return f.Store.UpsertRemoteUser(ctx, db.UpsertRemoteUserParams{
 			Username:    RemoteUsername(actor.PreferredUsername, peer.Host),
-			DisplayName: cmpOr(actor.Name, actor.PreferredUsername),
+			DisplayName: remoteDisplayName(cmpOr(actor.Name, actor.PreferredUsername), peer.Host),
 			PeerID:      &peer.ID,
 			ActorUrl:    &actor.ID,
 		})
@@ -271,7 +271,7 @@ func (f *Federation) recordRemoteActor(ctx context.Context, peer db.Peer, actorU
 
 	return f.Store.UpsertRemoteAgent(ctx, db.UpsertRemoteAgentParams{
 		Username:    RemoteUsername(actor.PreferredUsername, peer.Host),
-		DisplayName: cmpOr(actor.Name, actor.PreferredUsername),
+		DisplayName: remoteDisplayName(cmpOr(actor.Name, actor.PreferredUsername), peer.Host),
 		OwnerID:     &owner.ID,
 		PeerID:      &peer.ID,
 		ActorUrl:    &actor.ID,

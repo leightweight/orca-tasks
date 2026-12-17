@@ -349,6 +349,8 @@ Changes made on a mirror go to the home like any copy's, so they need the local 
 A user on another server is a remote principal here, with the username `name@host`, as in `dan@tasks.example.org`.
 Local usernames can't contain `@`, so a remote one never collides with them.
 A remote principal has no password, can't sign in, and isn't one of the server's own users on the administration pages.
+A remote person's display name ends with their server, as in `Dan Smith (tasks.example.org)`, everywhere names show, the API included, so people with the same name on two servers can be told apart.
+Servers send each other the name without it, and each adds the server it knows the person by.
 An agent of a remote user is a remote agent whose owner is that user.
 
 Servers find users by WebFinger, at `/.well-known/webfinger`, and read their actors at `/federation/users/{username}`.

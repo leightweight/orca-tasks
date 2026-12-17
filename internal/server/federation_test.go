@@ -196,6 +196,12 @@ func TestARemoteMemberWorksOnAReplica(t *testing.T) {
 		}
 	}
 
+	// On the home, the comment's author is named with their server, since
+	// both servers have an Alice.
+	if page := aliceA.get("/browse/OPS-1").body; !strings.Contains(page, "<strong>alice ("+b.host()+")</strong>") {
+		t.Errorf("the home doesn't name the remote author's server: %s", regexpFor(`(?s)id="comments".{0,800}`).FindString(page))
+	}
+
 	// A task created on the replica gets its number from the home.
 	form := aliceB.get("/projects/OPS/tasks/new").body
 	status := find(t, regexpFor(`<option value="(\d+)">In Progress<`), form)

@@ -272,7 +272,19 @@ func (f *Federation) personOf(p db.Principal) *Person {
 
 	name, host := splitRemote(p.Username)
 
-	return &Person{ID: *p.ActorUrl, Username: name, Host: host, Name: p.DisplayName}
+	return &Person{ID: *p.ActorUrl, Username: name, Host: host, Name: strings.TrimSuffix(p.DisplayName, " ("+host+")")}
+}
+
+// remoteDisplayName is how a person on another server shows here: their
+// display name and their server, as in "Dan Smith (tasks.example.org)", so
+// two people with one name on two servers can be told apart.
+func remoteDisplayName(name, host string) string {
+	suffix := " (" + host + ")"
+	if strings.HasSuffix(name, suffix) {
+		return name
+	}
+
+	return name + suffix
 }
 
 // splitRemote splits a remote username into the username on its server and
