@@ -88,6 +88,50 @@ func (q *Queries) AppendProjectLog(ctx context.Context, arg AppendProjectLogPara
 	return result.RowsAffected(), nil
 }
 
+const becomeHome = `-- name: BecomeHome :exec
+UPDATE  projects
+SET      home_peer_id   = NULL
+        ,home_url       = NULL
+        ,mirror         = FALSE
+        ,next_number    = COALESCE(
+             (
+                SELECT  MAX(i.number)
+                FROM    issues  i
+                WHERE   i.project_id = $1
+             )
+            ,0
+         ) + 1
+WHERE   id = $1
+`
+
+// A replica whose home moved the project here becomes its home. It keeps
+// numbering the log where the old home stopped.
+func (q *Queries) BecomeHome(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, becomeHome, id)
+	return err
+}
+
+const becomeReplica = `-- name: BecomeReplica :exec
+UPDATE  projects
+SET      home_peer_id   = $1
+        ,home_url       = $2
+        ,mirror         = FALSE
+WHERE   id = $3
+`
+
+type BecomeReplicaParams struct {
+	HomePeerID *int64
+	HomeUrl    *string
+	ID         int64
+}
+
+// A project's old home, or another replica, follows the project at its new
+// home.
+func (q *Queries) BecomeReplica(ctx context.Context, arg BecomeReplicaParams) error {
+	_, err := q.db.Exec(ctx, becomeReplica, arg.HomePeerID, arg.HomeUrl, arg.ID)
+	return err
+}
+
 const bumpNextNumber = `-- name: BumpNextNumber :exec
 UPDATE  projects
 SET     next_number = GREATEST(next_number, $1::INTEGER)
@@ -267,6 +311,29 @@ func (q *Queries) DismissQueuedChange(ctx context.Context, arg DismissQueuedChan
 	return result.RowsAffected(), nil
 }
 
+const dropProjectFollowing = `-- name: DropProjectFollowing :exec
+DELETE
+FROM    project_followers
+WHERE   project_id = $1
+`
+
+// A project that moved away stops sending its changes from here.
+func (q *Queries) DropProjectFollowing(ctx context.Context, projectID int64) error {
+	_, err := q.db.Exec(ctx, dropProjectFollowing, projectID)
+	return err
+}
+
+const dropProjectLog = `-- name: DropProjectLog :exec
+DELETE
+FROM    project_log
+WHERE   project_id = $1
+`
+
+func (q *Queries) DropProjectLog(ctx context.Context, projectID int64) error {
+	_, err := q.db.Exec(ctx, dropProjectLog, projectID)
+	return err
+}
+
 const dropQueuedChanges = `-- name: DropQueuedChanges :exec
 DELETE
 FROM    pending_changes
@@ -319,6 +386,35 @@ func (q *Queries) EnsureMembership(ctx context.Context, arg EnsureMembershipPara
 		&i.RemovedAt,
 	)
 	return i, err
+}
+
+const followProjectMembers = `-- name: FollowProjectMembers :exec
+INSERT INTO project_followers
+    (project_id
+    ,peer_id
+    ,delivered_seq)
+SELECT DISTINCT
+         m.project_id
+        ,u.peer_id
+        ,$1::BIGINT
+FROM        memberships m
+INNER JOIN  principals  u   ON  u.id = m.principal_id
+WHERE   m.project_id = $2
+        AND m.removed_at IS NULL
+        AND u.peer_id IS NOT NULL
+ON CONFLICT (project_id, peer_id) DO NOTHING
+`
+
+type FollowProjectMembersParams struct {
+	Seq       int64
+	ProjectID int64
+}
+
+// A project's new home follows it for every server with members in it, which
+// already have every change up to seq.
+func (q *Queries) FollowProjectMembers(ctx context.Context, arg FollowProjectMembersParams) error {
+	_, err := q.db.Exec(ctx, followProjectMembers, arg.Seq, arg.ProjectID)
+	return err
 }
 
 const followersBehind = `-- name: FollowersBehind :many
@@ -1191,6 +1287,38 @@ func (q *Queries) IssueState(ctx context.Context, id int64) (IssueStateRow, erro
 	return i, err
 }
 
+const laggingFollowers = `-- name: LaggingFollowers :many
+SELECT  pe.host
+FROM        project_followers   f
+INNER JOIN  projects            p   ON  p.id = f.project_id
+INNER JOIN  peers               pe  ON  pe.id = f.peer_id
+WHERE   f.project_id = $1
+        AND f.delivered_seq < p.log_seq
+        AND pe.removed_at IS NULL
+ORDER BY pe.host
+`
+
+// The servers that haven't received all of a project's changes.
+func (q *Queries) LaggingFollowers(ctx context.Context, projectID int64) ([]string, error) {
+	rows, err := q.db.Query(ctx, laggingFollowers, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var host string
+		if err := rows.Scan(&host); err != nil {
+			return nil, err
+		}
+		items = append(items, host)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listFederationTokens = `-- name: ListFederationTokens :many
 SELECT  id, name, code_hash, created_by, created_at, expires_at, used_at, peer_id
 FROM    federation_tokens
@@ -1448,6 +1576,112 @@ func (q *Queries) MembershipPeople(ctx context.Context, ids []int64) ([]Membersh
 		return nil, err
 	}
 	return items, nil
+}
+
+const moveTargets = `-- name: MoveTargets :many
+SELECT  pe.id, pe.kind, pe.host, pe.base_url, pe.public_key, pe.created_at, pe.last_contact_at, pe.removed_at
+FROM        project_followers   f
+INNER JOIN  peers               pe  ON  pe.id = f.peer_id
+WHERE   f.project_id = $1
+        AND pe.kind = 'server'
+        AND pe.removed_at IS NULL
+        AND EXISTS (
+                SELECT  1
+                FROM        memberships m
+                INNER JOIN  principals  u   ON  u.id = m.principal_id
+                WHERE   m.project_id = f.project_id
+                        AND m.removed_at IS NULL
+                        AND m.role = 'admin'
+                        AND u.peer_id = pe.id
+                        AND u.kind = 'user'
+            )
+ORDER BY pe.host
+`
+
+// The servers a project's home can move it to: approved public servers that
+// follow it, with an administrator of it among their people, since only the
+// home's own people manage a project.
+func (q *Queries) MoveTargets(ctx context.Context, projectID int64) ([]Peer, error) {
+	rows, err := q.db.Query(ctx, moveTargets, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Peer{}
+	for rows.Next() {
+		var i Peer
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Host,
+			&i.BaseUrl,
+			&i.PublicKey,
+			&i.CreatedAt,
+			&i.LastContactAt,
+			&i.RemovedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const nameOwnAttachments = `-- name: NameOwnAttachments :exec
+UPDATE  attachments
+SET      object_url = $1::TEXT || '/federation/attachments/' || id
+        ,fetched_at = COALESCE(fetched_at, NOW())
+WHERE   project_id = $2
+        AND object_url IS NULL
+`
+
+type NameOwnAttachmentsParams struct {
+	Base      string
+	ProjectID int64
+}
+
+func (q *Queries) NameOwnAttachments(ctx context.Context, arg NameOwnAttachmentsParams) error {
+	_, err := q.db.Exec(ctx, nameOwnAttachments, arg.Base, arg.ProjectID)
+	return err
+}
+
+const nameOwnComments = `-- name: NameOwnComments :exec
+UPDATE  comments
+SET     object_url = $1::TEXT || '/federation/comments/' || id
+WHERE   project_id = $2
+        AND object_url IS NULL
+`
+
+type NameOwnCommentsParams struct {
+	Base      string
+	ProjectID int64
+}
+
+// A project that moved away names the comments it made by the URLs it gave
+// them, as the new home does.
+func (q *Queries) NameOwnComments(ctx context.Context, arg NameOwnCommentsParams) error {
+	_, err := q.db.Exec(ctx, nameOwnComments, arg.Base, arg.ProjectID)
+	return err
+}
+
+const nameOwnShares = `-- name: NameOwnShares :exec
+UPDATE  shares
+SET     object_url = $1::TEXT || '/federation/shares/' || id
+WHERE   project_id = $2
+        AND object_url IS NULL
+`
+
+type NameOwnSharesParams struct {
+	Base      string
+	ProjectID int64
+}
+
+func (q *Queries) NameOwnShares(ctx context.Context, arg NameOwnSharesParams) error {
+	_, err := q.db.Exec(ctx, nameOwnShares, arg.Base, arg.ProjectID)
+	return err
 }
 
 const notifyFederation = `-- name: NotifyFederation :exec
@@ -1765,6 +1999,24 @@ ON CONFLICT (project_id, peer_id) DO NOTHING
 // in. It gets their log from the start, and skips what it already has.
 func (q *Queries) RefollowPeer(ctx context.Context, peerID int64) error {
 	_, err := q.db.Exec(ctx, refollowPeer, peerID)
+	return err
+}
+
+const rejectProjectQueue = `-- name: RejectProjectQueue :exec
+UPDATE  pending_changes
+SET      state  = 'rejected'
+        ,reason = $1
+WHERE   project_id = $2
+        AND state = 'pending'
+`
+
+type RejectProjectQueueParams struct {
+	Reason    *string
+	ProjectID int64
+}
+
+func (q *Queries) RejectProjectQueue(ctx context.Context, arg RejectProjectQueueParams) error {
+	_, err := q.db.Exec(ctx, rejectProjectQueue, arg.Reason, arg.ProjectID)
 	return err
 }
 
@@ -2734,6 +2986,7 @@ func (q *Queries) TouchPeer(ctx context.Context, id int64) error {
 const unfetchedAttachments = `-- name: UnfetchedAttachments :many
 SELECT   a.id, a.project_id, a.issue_id, a.uploader_id, a.filename, a.mime_type, a.size, a.sha256, a.created_at, a.object_url, a.fetched_at
         ,p.home_peer_id
+        ,p.home_url
 FROM        attachments a
 INNER JOIN  projects    p   ON  p.id = a.project_id
 WHERE   a.object_url IS NOT NULL
@@ -2757,6 +3010,7 @@ type UnfetchedAttachmentsRow struct {
 	ObjectUrl  *string
 	FetchedAt  *time.Time
 	HomePeerID *int64
+	HomeUrl    *string
 }
 
 // Attachments a replica has the rows of but not the files, oldest first.
@@ -2782,6 +3036,7 @@ func (q *Queries) UnfetchedAttachments(ctx context.Context, maxAttachments int32
 			&i.ObjectUrl,
 			&i.FetchedAt,
 			&i.HomePeerID,
+			&i.HomeUrl,
 		); err != nil {
 			return nil, err
 		}

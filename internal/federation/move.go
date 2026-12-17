@@ -1,0 +1,235 @@
+package federation
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/leightweight/orca-tasks/internal/store/db"
+)
+
+// A project's administrator can move its home to a public server that keeps
+// a replica for members there, such as a local server's project to its
+// public server. The new home takes over the log where the old one stopped,
+// so every replica must have every change first. The old home becomes a
+// replica of the new one, and tells the other replicas where the project
+// went. A comment, attachment, or share keeps the URL it had, which is its
+// name on every server.
+
+// moveDoc is the object of a Move: the new home's base URL, the project's
+// URL there for the replicas that switch to it, and the last change, which
+// the new home must have.
+type moveDoc struct {
+	To      string `json:"to"`
+	Project string `json:"project,omitempty"`
+	Seq     int64  `json:"seq"`
+}
+
+// MoveTargets are the servers a project can move to.
+func (f *Federation) MoveTargets(ctx context.Context, project db.Project) ([]db.Peer, error) {
+	if project.HomePeerID != nil || project.DetachedAt != nil {
+		return nil, nil
+	}
+
+	return f.Store.MoveTargets(ctx, project.ID)
+}
+
+// MoveProject makes another server the project's home.
+func (f *Federation) MoveProject(ctx context.Context, project db.Project, peerID int64) error {
+	targets, err := f.MoveTargets(ctx, project)
+	if err != nil {
+		return err
+	}
+
+	var to *db.Peer
+
+	for i := range targets {
+		if targets[i].ID == peerID {
+			to = &targets[i]
+		}
+	}
+
+	if to == nil {
+		return errors.New("the project can only move to a public server that keeps a copy for its members there")
+	}
+
+	followers, err := f.Store.ProjectFollowers(ctx, project.ID)
+	if err != nil {
+		return err
+	}
+
+	// Every replica needs every change, since the new home's log starts
+	// after them.
+	f.Deliver(ctx)
+
+	lagging, err := f.Store.LaggingFollowers(ctx, project.ID)
+	if err != nil {
+		return err
+	}
+
+	if len(lagging) > 0 {
+		return fmt.Errorf("%s hasn't received every change yet, so the project can't move until it has; try again once it's reachable", strings.Join(lagging, ", "))
+	}
+
+	current, err := f.Store.GetProject(ctx, project.ID)
+	if err != nil {
+		return err
+	}
+
+	object, _ := json.Marshal(moveDoc{To: to.BaseUrl, Seq: current.LogSeq})
+	move := Activity{Context: activityStreams, ID: f.newID(), Type: "Move", Actor: f.ServerActor(), Target: f.ProjectActor(project.ID), Object: object}
+
+	var answer Answer
+	if err := f.Do(ctx, http.MethodPost, to.BaseUrl+"/federation/inbox", move, &answer); err != nil {
+		return fmt.Errorf("asking %s to take the project: %w", to.Host, err)
+	}
+
+	if !under(answer.Result, to.BaseUrl+"/federation/projects") {
+		return fmt.Errorf("%s didn't say where the project is now", to.Host)
+	}
+
+	err = f.Store.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		base := db.NameOwnCommentsParams{Base: f.base(), ProjectID: project.ID}
+
+		if err := q.NameOwnComments(ctx, base); err != nil {
+			return err
+		}
+
+		if err := q.NameOwnAttachments(ctx, db.NameOwnAttachmentsParams(base)); err != nil {
+			return err
+		}
+
+		if err := q.NameOwnShares(ctx, db.NameOwnSharesParams(base)); err != nil {
+			return err
+		}
+
+		if err := q.DropProjectFollowing(ctx, project.ID); err != nil {
+			return err
+		}
+
+		if err := q.DropProjectLog(ctx, project.ID); err != nil {
+			return err
+		}
+
+		return q.BecomeReplica(ctx, db.BecomeReplicaParams{ID: project.ID, HomePeerID: &to.ID, HomeUrl: &answer.Result})
+	})
+	if err != nil {
+		return err
+	}
+
+	f.Log.Info("moved a project", "project", project.Key, "to", to.Host)
+
+	others := make([]db.Peer, 0, len(followers))
+
+	for _, p := range followers {
+		if p.ID != to.ID {
+			others = append(others, p)
+		}
+	}
+
+	go f.notifyMoved(context.WithoutCancel(ctx), project, others, moveDoc{To: to.BaseUrl, Project: answer.Result, Seq: current.LogSeq})
+
+	return nil
+}
+
+// notifyMoved tells a moved project's other replicas where it went. It is
+// best effort: a replica that misses it keeps sending to the old home, which
+// now passes nothing on.
+func (f *Federation) notifyMoved(ctx context.Context, project db.Project, peers []db.Peer, doc moveDoc) {
+	object, _ := json.Marshal(doc)
+
+	for _, peer := range peers {
+		move := Activity{Context: activityStreams, ID: f.newID(), Type: "Move", Actor: f.ServerActor(), Target: f.ProjectActor(project.ID), Object: object}
+
+		if err := f.Do(ctx, http.MethodPost, peer.BaseUrl+"/federation/inbox", move, nil); err != nil {
+			f.Log.Warn("telling a replica its project moved", "peer", peer.Host, "project", project.ID, "error", err)
+		}
+	}
+}
+
+// receiveMove is a project's home moving it: here, or to another server
+// this replica then follows instead.
+func (f *Federation) receiveMove(ctx context.Context, peer db.Peer, a Activity) (int, any, error) {
+	if a.Actor != peer.BaseUrl+"/federation/actor" {
+		return 0, nil, forbidden("only a project's home server moves it")
+	}
+
+	var doc moveDoc
+	if err := json.Unmarshal(a.Object, &doc); err != nil || doc.To == "" {
+		return 0, nil, badRequest("a Move names the new home")
+	}
+
+	project, err := f.Store.GetProjectByHomeURL(ctx, &a.Target)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil, errNotFound
+	}
+
+	if err != nil {
+		return 0, nil, err
+	}
+
+	if project.HomePeerID == nil || *project.HomePeerID != peer.ID {
+		return 0, nil, forbidden("only a project's home moves it")
+	}
+
+	if doc.To == f.base() {
+		return f.becomeHome(ctx, project, doc)
+	}
+
+	if !under(doc.Project, doc.To+"/federation/projects") {
+		return 0, nil, badRequest("a Move names the project at its new home")
+	}
+
+	// Following the new home takes trusting it.
+	to, err := f.Store.GetPeerByBaseURL(ctx, doc.To)
+	if errors.Is(err, pgx.ErrNoRows) {
+		f.Log.Warn("a project moved to a server this one doesn't trust", "project", project.Key, "to", doc.To)
+		return http.StatusOK, nil, f.Store.DetachReplica(ctx, db.DetachReplicaParams{ID: project.ID, Reason: new("moved")})
+	}
+
+	if err != nil {
+		return 0, nil, err
+	}
+
+	if err := f.Store.BecomeReplica(ctx, db.BecomeReplicaParams{ID: project.ID, HomePeerID: &to.ID, HomeUrl: &doc.Project}); err != nil {
+		return 0, nil, err
+	}
+
+	f.Log.Info("a project moved", "project", project.Key, "to", to.Host)
+
+	return http.StatusOK, nil, nil
+}
+
+// becomeHome takes over a project from its old home, which has sent this
+// server every change.
+func (f *Federation) becomeHome(ctx context.Context, project db.Project, doc moveDoc) (int, any, error) {
+	if project.DetachedAt != nil || project.LogSeq != doc.Seq {
+		return 0, nil, &clientError{http.StatusConflict, "this server doesn't have every change yet"}
+	}
+
+	err := f.Store.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		if err := q.BecomeHome(ctx, project.ID); err != nil {
+			return err
+		}
+
+		if err := q.FollowProjectMembers(ctx, db.FollowProjectMembersParams{ProjectID: project.ID, Seq: doc.Seq}); err != nil {
+			return err
+		}
+
+		return q.RejectProjectQueue(ctx, db.RejectProjectQueueParams{
+			ProjectID: project.ID, Reason: new("The project moved to this server while this change waited, so it wasn't sent. Make it again."),
+		})
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+
+	f.Log.Info("became a project's home", "project", project.Key)
+
+	return http.StatusOK, Answer{Type: "Accept", Object: doc.To, Result: f.ProjectActor(project.ID)}, nil
+}

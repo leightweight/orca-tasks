@@ -28,7 +28,9 @@ func (f *Federation) Run(ctx context.Context) {
 	routes := http.NewServeMux()
 	f.Register(routes)
 
-	go f.keepConnected(ctx, routes)
+	if f.Local {
+		go f.keepConnected(ctx, routes)
+	}
 
 	defer f.tunnels.closeAll()
 

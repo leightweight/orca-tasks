@@ -317,7 +317,7 @@ Signatures expire after five minutes.
 Requests to other servers don't follow redirects, since a server answers at its own address.
 Every route but the server's actor needs a signed request from an approved server, so a stranger can't look up users or read projects, and they all answer 404 while federation is off.
 A server speaks only for its own users: an activity's actor and ID must be under the base URL of the server that signed it.
-A replica applies the home's changes only to the project they're for: a share's or an attachment's URL must be under the home's, and changes to shares, attachments, and guests' comments find them within the project.
+A replica applies the home's changes only to the project they're for: a share's URL must be under the home's, and changes to shares, attachments, and guests' comments find them within the project.
 A server's key ID is its actor URL, and the receiver finds the peer by the base URL in front of `/federation/actor`.
 
 ### Local servers
@@ -415,7 +415,8 @@ Label edits travel as labels added and removed, so two people's label changes bo
 
 Attachment IDs belong to the server that numbered them, so a replica stores text with links to its own copies.
 It rewrites links to the home's `/secure/attachment/{id}` when it applies text from the home, and back when it sends text home.
-A replica downloads each file from the home with a signed request, in the background, and checks it against its SHA-256 digest.
+A replica downloads each file from its home's project with a signed request, at `/federation/projects/{id}/attachment`, naming the attachment by its URL, in the background, and checks it against its SHA-256 digest.
+It never fetches a URL the home sent, which could point anywhere.
 An upload on a replica goes to the home first as a signed POST of the file's bytes, and the replica keeps its own copy of the file without downloading it back.
 
 ### Shares across servers
@@ -454,6 +455,20 @@ It keeps its tasks, numbers, comments, history, attachments, and shares, and num
 People on other servers leave it, since it isn't shared with them, and the member who forks it becomes an administrator.
 Changes waiting for the old home are dropped, and the project never follows that home again.
 A live copy can't be forked.
+
+### Moving a project
+
+A project's administrator on its home can move the home to an approved public server that keeps a copy, from the project's settings.
+That server needs one of its people to be an administrator of the project, since only a home's own people manage it.
+A local server can move its project to its public server this way.
+
+Every server with a copy must have every change first, since the new home's log starts where the old one stopped, so the old home delivers what it can and refuses to move while any copy is behind.
+It sends the new home a `Move` with the last change's number, and the new home refuses unless it has that change.
+The new home's copy becomes the project: it numbers new tasks after the highest it has, follows every server with members, the old home included, and marks any changes it was holding for the old home as not delivered.
+The old home then becomes a copy of the new one, and tells the other copies, which follow the new home if they trust it and otherwise keep their copies read-only.
+Comments, attachments, and shares keep the URLs they had, which name them on every server, and the new home finds them by those URLs.
+
+A replica that misses the move keeps sending to the old home, which refuses, and a copy that was behind when the project moved can't catch up, since the new home doesn't have the old log.
 
 ## Accounts
 
@@ -1003,7 +1018,6 @@ Renovate opens dependency updates weekly.
 - Watchers, issue links other than parents, and editing or deleting comments.
 - Saved filters.
 - Translating JQL to SQL.
-- The rest of [the federation proposal](federation.md): moving a project.
 
 ## Open risks
 

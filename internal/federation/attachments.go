@@ -148,6 +148,65 @@ func (a *applier) relinkAttachment(ctx context.Context, homeURL string, local db
 	return nil
 }
 
+// serveProjectAttachment sends a follower the file of one of a project's
+// attachments, named by its URL.
+func (f *Federation) serveProjectAttachment(w http.ResponseWriter, r *http.Request) {
+	if !f.enabledFor(w, r) {
+		return
+	}
+
+	peer, _, err := f.Verify(r)
+	if err != nil {
+		f.fail(w, r, err)
+		return
+	}
+
+	ctx := r.Context()
+
+	project, err := f.followedProject(ctx, peer, r.PathValue("id"))
+	if err != nil {
+		f.fail(w, r, err)
+		return
+	}
+
+	objectURL := r.URL.Query().Get("object")
+
+	var a db.Attachment
+
+	if rest, ok := strings.CutPrefix(objectURL, f.base()+"/federation/attachments/"); ok {
+		id, perr := strconv.ParseInt(rest, 10, 64)
+		if perr != nil {
+			f.fail(w, r, errNotFound)
+			return
+		}
+
+		a, err = f.Store.GetAttachmentByID(ctx, id)
+	} else {
+		a, err = f.Store.GetAttachmentByObjectURL(ctx, &objectURL)
+	}
+
+	if err != nil || a.ProjectID != project.ID {
+		f.fail(w, r, errNotFound)
+		return
+	}
+
+	f.sendFile(w, a)
+}
+
+// sendFile writes an attachment's file.
+func (f *Federation) sendFile(w http.ResponseWriter, a db.Attachment) {
+	file, err := f.Files.Open(a.ID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, errorBody{"not found"})
+		return
+	}
+	defer func() { _ = file.Close() }()
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.FormatInt(a.Size, 10))
+	_, _ = io.Copy(w, file)
+}
+
 // serveAttachment sends a follower an attachment's file.
 func (f *Federation) serveAttachment(w http.ResponseWriter, r *http.Request) {
 	if !f.enabledFor(w, r) {
@@ -179,16 +238,7 @@ func (f *Federation) serveAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	file, err := f.Files.Open(a.ID)
-	if err != nil {
-		f.fail(w, r, errNotFound)
-		return
-	}
-	defer func() { _ = file.Close() }()
-
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", strconv.FormatInt(a.Size, 10))
-	_, _ = io.Copy(w, file)
+	f.sendFile(w, a)
 }
 
 // FetchAttachments downloads the files of attachments a replica has the rows
@@ -211,7 +261,17 @@ func (f *Federation) FetchAttachments(ctx context.Context) {
 }
 
 func (f *Federation) fetchAttachment(ctx context.Context, row db.UnfetchedAttachmentsRow) error {
-	req, err := f.newRequest(ctx, http.MethodGet, *row.ObjectUrl, nil)
+	if row.HomeUrl == nil {
+		return nil
+	}
+
+	// The file comes from the project's home, which names the attachment by
+	// its URL. That URL is the home's own, or another server's for an
+	// attachment from before the project moved, so this server never fetches
+	// a URL a home chose.
+	target := *row.HomeUrl + "/attachment?object=" + url.QueryEscape(*row.ObjectUrl)
+
+	req, err := f.newRequest(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return err
 	}

@@ -458,14 +458,21 @@ func peerIdentity(base string) (host, kind string) {
 
 // keepConnected keeps a local server's connection to its public server
 // open until the context ends. It waits longer after each failed attempt, up
-// to reconnectMax, and starts at once when Connect succeeds.
+// to reconnectMax. While it has nothing to connect to, it waits for Reconnect,
+// which connecting, disconnecting, and turning federation on or off call.
 func (f *Federation) keepConnected(ctx context.Context, handler http.Handler) {
 	delay := reconnectMin
 
 	for {
-		wait := reconnectMin
+		var retry <-chan time.Time
 
-		if f.shouldConnect(ctx) {
+		connect, err := f.shouldConnect(ctx)
+		if err != nil && ctx.Err() == nil {
+			f.Log.Warn("checking whether to connect to the public server", "error", err)
+			retry = time.After(reconnectMax)
+		}
+
+		if connect {
 			started := time.Now()
 			err := f.serveTunnel(ctx, handler)
 
@@ -479,7 +486,7 @@ func (f *Federation) keepConnected(ctx context.Context, handler http.Handler) {
 				delay = reconnectMin
 			}
 
-			wait = delay
+			retry = time.After(delay)
 			delay = min(delay*2, reconnectMax)
 		}
 
@@ -487,21 +494,19 @@ func (f *Federation) keepConnected(ctx context.Context, handler http.Handler) {
 		case <-ctx.Done():
 			return
 		case <-f.reconnect:
-		case <-time.After(wait):
+		case <-retry:
 		}
 	}
 }
 
 // shouldConnect is whether a local server should have its connection open.
-func (f *Federation) shouldConnect(ctx context.Context) bool {
+func (f *Federation) shouldConnect(ctx context.Context) (bool, error) {
 	enabled, err := f.Enabled(ctx)
 	if err != nil || !enabled {
-		return false
+		return false, err
 	}
 
-	linked, err := f.HostLinked(ctx)
-
-	return err == nil && linked
+	return f.HostLinked(ctx)
 }
 
 // serveTunnel opens the connection and answers the public server's

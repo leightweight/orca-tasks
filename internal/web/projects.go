@@ -172,6 +172,9 @@ type projectPage struct {
 	// CanFork is whether this copy can become a project of this server's
 	// own, because its home deleted it or is gone.
 	CanFork bool
+
+	// MoveTargets are the servers the project can move to.
+	MoveTargets []db.Peer
 }
 
 // Admin reports whether the signed-in user administers the project. A
@@ -462,6 +465,12 @@ func (w *Web) projectSettings(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	if page.Admin() {
+		var err error
+		if page.MoveTargets, err = w.Federation.MoveTargets(r.Context(), row.Project); err != nil {
+			w.serverError(rw, r, err)
+			return
+		}
+
 		linked, err := w.Federation.HostLinked(r.Context())
 		if err == nil && linked {
 			page.HostURL = w.Federation.HostURL()
@@ -506,6 +515,68 @@ func (w *Web) dismissWaitingTask(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	w.redirect(rw, r, page, "Cleared the task. It won't reach the project's home.")
+}
+
+// moveTarget is the server the path names, among those the project can move
+// to, for its administrators.
+func (w *Web) moveTarget(rw http.ResponseWriter, r *http.Request) (db.Project, db.Membership, db.Peer, bool) {
+	row, ok := w.adminMembership(rw, r)
+	if !ok {
+		return db.Project{}, db.Membership{}, db.Peer{}, false
+	}
+
+	id, err := strconv.ParseInt(r.PathValue("peer"), 10, 64)
+	if err != nil {
+		w.notFound(rw, r)
+		return db.Project{}, db.Membership{}, db.Peer{}, false
+	}
+
+	targets, err := w.Federation.MoveTargets(r.Context(), row.Project)
+	if err != nil {
+		w.serverError(rw, r, err)
+		return db.Project{}, db.Membership{}, db.Peer{}, false
+	}
+
+	for _, p := range targets {
+		if p.ID == id {
+			return row.Project, row.Membership, p, true
+		}
+	}
+
+	w.notFound(rw, r)
+
+	return db.Project{}, db.Membership{}, db.Peer{}, false
+}
+
+func (w *Web) confirmMove(rw http.ResponseWriter, r *http.Request) {
+	project, membership, peer, ok := w.moveTarget(rw, r)
+	if !ok {
+		return
+	}
+
+	w.confirm(rw, r, "Move "+project.Name+" to "+peer.Host+"?", confirmPage{
+		Detail: peer.Host + " becomes the project's home: it numbers new tasks, and its administrators manage the project's members and settings. " +
+			"This server keeps a copy that follows it, like any other server with members. " +
+			"Every server with a copy must have every change first. Moving it back takes " + peer.Host + "'s administrators.",
+		Button: "Move to " + peer.Host,
+		Cancel: "/projects/" + membership.Key + "/settings",
+	})
+}
+
+func (w *Web) moveProject(rw http.ResponseWriter, r *http.Request) {
+	project, membership, peer, ok := w.moveTarget(rw, r)
+	if !ok {
+		return
+	}
+
+	back := "/projects/" + membership.Key + "/settings"
+
+	if err := w.Federation.MoveProject(r.Context(), project, peer.ID); err != nil {
+		w.redirectError(rw, r, back, capitalize(err.Error())+".")
+		return
+	}
+
+	w.redirect(rw, r, back, project.Name+" moved to "+peer.Host+", and this server keeps a copy.")
 }
 
 func (w *Web) confirmFork(rw http.ResponseWriter, r *http.Request) {

@@ -74,7 +74,11 @@ func (f *Federation) postChange(ctx context.Context, project db.Project, a Activ
 		return Answer{}, store.ErrHomeUnreachable
 	}
 
+	// A waiting change goes to the project's home now, which moves.
 	a.Since = project.LogSeq
+	if project.HomeUrl != nil {
+		a.Target = *project.HomeUrl
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, replicaTimeout)
 	defer cancel()

@@ -193,6 +193,8 @@ func (w *Web) Register(mux *http.ServeMux) error {
 	page("POST /projects/{key}/rename", w.signedIn(w.renameProject))
 	page("POST /projects/{key}/hosting/{action}", w.signedIn(w.setHosting))
 	page("GET /projects/{key}/fork", w.signedIn(w.confirmFork))
+	page("GET /projects/{key}/move/{peer}", w.signedIn(w.confirmMove))
+	page("POST /projects/{key}/move/{peer}", w.signedIn(w.moveProject))
 	page("POST /projects/{key}/fork", w.signedIn(w.forkProject))
 	page("GET /projects/{key}/members/new", w.signedIn(w.newMemberForm))
 	page("POST /projects/{key}/members", w.signedIn(w.addMember))

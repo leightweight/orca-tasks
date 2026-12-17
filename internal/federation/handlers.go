@@ -73,6 +73,7 @@ func (f *Federation) Register(mux *http.ServeMux) {
 
 	// Files travel as raw bytes rather than inside an activity.
 	mux.HandleFunc("GET /federation/attachments/{id}", f.serveAttachment)
+	mux.HandleFunc("GET /federation/projects/{id}/attachment", f.serveProjectAttachment)
 	mux.HandleFunc("POST /federation/projects/{id}/attachments", f.receiveAttachment)
 }
 
@@ -107,6 +108,8 @@ func (f *Federation) inbox(r *http.Request, peer db.Peer, body []byte) (int, any
 		return f.change(ctx, peer, a)
 	case "Host", "Unhost":
 		return f.receiveHosting(ctx, peer, a)
+	case "Move":
+		return f.receiveMove(ctx, peer, a)
 	}
 
 	return 0, nil, badRequest("this server doesn't handle " + a.Type + " activities")

@@ -613,6 +613,7 @@ WHERE   id = @id;
 -- Attachments a replica has the rows of but not the files, oldest first.
 SELECT   a.*
         ,p.home_peer_id
+        ,p.home_url
 FROM        attachments a
 INNER JOIN  projects    p   ON  p.id = a.project_id
 WHERE   a.object_url IS NOT NULL
@@ -984,3 +985,119 @@ SELECT  EXISTS (
                     AND used_at IS NULL
                     AND expires_at > NOW()
         );
+
+-- name: MoveTargets :many
+-- The servers a project's home can move it to: approved public servers that
+-- follow it, with an administrator of it among their people, since only the
+-- home's own people manage a project.
+SELECT  pe.*
+FROM        project_followers   f
+INNER JOIN  peers               pe  ON  pe.id = f.peer_id
+WHERE   f.project_id = @project_id
+        AND pe.kind = 'server'
+        AND pe.removed_at IS NULL
+        AND EXISTS (
+                SELECT  1
+                FROM        memberships m
+                INNER JOIN  principals  u   ON  u.id = m.principal_id
+                WHERE   m.project_id = f.project_id
+                        AND m.removed_at IS NULL
+                        AND m.role = 'admin'
+                        AND u.peer_id = pe.id
+                        AND u.kind = 'user'
+            )
+ORDER BY pe.host;
+
+-- name: LaggingFollowers :many
+-- The servers that haven't received all of a project's changes.
+SELECT  pe.host
+FROM        project_followers   f
+INNER JOIN  projects            p   ON  p.id = f.project_id
+INNER JOIN  peers               pe  ON  pe.id = f.peer_id
+WHERE   f.project_id = @project_id
+        AND f.delivered_seq < p.log_seq
+        AND pe.removed_at IS NULL
+ORDER BY pe.host;
+
+-- name: BecomeHome :exec
+-- A replica whose home moved the project here becomes its home. It keeps
+-- numbering the log where the old home stopped.
+UPDATE  projects
+SET      home_peer_id   = NULL
+        ,home_url       = NULL
+        ,mirror         = FALSE
+        ,next_number    = COALESCE(
+             (
+                SELECT  MAX(i.number)
+                FROM    issues  i
+                WHERE   i.project_id = @id
+             )
+            ,0
+         ) + 1
+WHERE   id = @id;
+
+-- name: FollowProjectMembers :exec
+-- A project's new home follows it for every server with members in it, which
+-- already have every change up to seq.
+INSERT INTO project_followers
+    (project_id
+    ,peer_id
+    ,delivered_seq)
+SELECT DISTINCT
+         m.project_id
+        ,u.peer_id
+        ,@seq::BIGINT
+FROM        memberships m
+INNER JOIN  principals  u   ON  u.id = m.principal_id
+WHERE   m.project_id = @project_id
+        AND m.removed_at IS NULL
+        AND u.peer_id IS NOT NULL
+ON CONFLICT (project_id, peer_id) DO NOTHING;
+
+-- name: RejectProjectQueue :exec
+UPDATE  pending_changes
+SET      state  = 'rejected'
+        ,reason = @reason
+WHERE   project_id = @project_id
+        AND state = 'pending';
+
+-- name: BecomeReplica :exec
+-- A project's old home, or another replica, follows the project at its new
+-- home.
+UPDATE  projects
+SET      home_peer_id   = @home_peer_id
+        ,home_url       = @home_url
+        ,mirror         = FALSE
+WHERE   id = @id;
+
+-- name: DropProjectFollowing :exec
+-- A project that moved away stops sending its changes from here.
+DELETE
+FROM    project_followers
+WHERE   project_id = @project_id;
+
+-- name: DropProjectLog :exec
+DELETE
+FROM    project_log
+WHERE   project_id = @project_id;
+
+-- name: NameOwnComments :exec
+-- A project that moved away names the comments it made by the URLs it gave
+-- them, as the new home does.
+UPDATE  comments
+SET     object_url = @base::TEXT || '/federation/comments/' || id
+WHERE   project_id = @project_id
+        AND object_url IS NULL;
+
+-- name: NameOwnAttachments :exec
+UPDATE  attachments
+SET      object_url = @base::TEXT || '/federation/attachments/' || id
+        ,fetched_at = COALESCE(fetched_at, NOW())
+WHERE   project_id = @project_id
+        AND object_url IS NULL;
+
+-- name: NameOwnShares :exec
+UPDATE  shares
+SET     object_url = @base::TEXT || '/federation/shares/' || id
+WHERE   project_id = @project_id
+        AND object_url IS NULL;

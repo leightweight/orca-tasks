@@ -1091,3 +1091,82 @@ func TestAnotherServerReachesALocalServerThroughItsPublicServer(t *testing.T) {
 		t.Errorf("the laptop doesn't have b's comment: %.3000s", page)
 	}
 }
+
+func TestMovingAProjectToAnotherServer(t *testing.T) {
+	t.Parallel()
+
+	a, b, aliceA, aliceB := sharedProject(t)
+	remote := url.PathEscape("alice@" + b.host())
+
+	// b needs an administrator of the project among its people.
+	if page := aliceA.get("/projects/OPS/settings").body; strings.Contains(page, "/projects/OPS/move/") {
+		t.Errorf("the project can move to a server with no administrator of it: %.3000s", page)
+	}
+
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/members/"+remote+"/role", url.Values{"role": {"admin"}}), "/projects/OPS/members")
+	a.app.Federation.Deliver(testutil.Context(t))
+
+	move := find(t, regexpFor(`href="(/projects/OPS/move/\d+)"`), aliceA.get("/projects/OPS/settings").body)
+	aliceA.expectRedirect(aliceA.post(move, nil), "/projects/OPS/settings")
+
+	// b is the home now: it numbers new tasks, and a follows it.
+	if page := aliceB.get("/projects/OPS/settings").body; strings.Contains(page, "This project&#39;s home is") || !strings.Contains(page, "Delete project") {
+		t.Errorf("b isn't the project's home: %.3000s", page[strings.Index(page, "<main"):])
+	}
+
+	if page := aliceA.get("/projects").body; !strings.Contains(page, ">"+b.host()+"</span>") {
+		t.Errorf("a doesn't name b as the home: %.3000s", page)
+	}
+
+	form := aliceB.get("/projects/OPS/tasks/new").body
+	status := find(t, regexpFor(`<option value="(\d+)"[^>]*>To Do<`), form)
+	task := find(t, regexpFor(`<option value="(\d+)"[^>]*>Task<`), form)
+	aliceB.expectRedirect(aliceB.post("/projects/OPS/tasks", url.Values{"summary": {"After the move"}, "status": {status}, "type": {task}}), "/browse/OPS-2")
+	b.app.Federation.Deliver(testutil.Context(t))
+
+	if page := aliceA.get("/browse/OPS-2").body; !strings.Contains(page, "After the move") {
+		t.Errorf("a doesn't have b's new task: %.3000s", page)
+	}
+
+	// A comment on a's copy goes to b.
+	aliceA.expectRedirect(aliceA.post("/browse/OPS-1/comments", url.Values{"body": {"Following b now."}}), "/browse/OPS-1#comment-")
+
+	if page := aliceB.get("/browse/OPS-1").body; !strings.Contains(page, "Following b now.") {
+		t.Errorf("b doesn't have a's comment: %.3000s", page)
+	}
+}
+
+func TestALocalServerMovesItsProjectToItsPublicServer(t *testing.T) {
+	t.Parallel()
+
+	a := newSite(t)
+	laptop := newSiteWith(t, func(cfg *server.Config) { cfg.Socket = "/nonexistent/agent.sock" })
+	aliceA, _ := signUp(t, a)
+	alice, _ := signUp(t, laptop)
+
+	connectLocal(t, a, laptop, aliceA, alice)
+
+	alice.expectRedirect(alice.post("/projects", url.Values{"key": {"OPS"}, "name": {"Operations"}}), "/projects/OPS/tasks")
+	createIssue(t, laptop, "Write the runbook", "To Do", nil)
+	alice.expectRedirect(alice.post("/projects/OPS/members", url.Values{"username": {"alice@" + a.host()}, "role": {"admin"}}), "/projects/OPS/members")
+
+	accept := find(t, regexpFor(`action="(/invitations/\d+/accept)"`), aliceA.get("/projects").body)
+	aliceA.expectRedirect(aliceA.post(accept, nil), "/projects/OPS/tasks")
+
+	move := find(t, regexpFor(`href="(/projects/OPS/move/\d+)"`), alice.get("/projects/OPS/settings").body)
+	alice.expectRedirect(alice.post(move, nil), "/projects/OPS/settings")
+
+	// The public server is the home now, and the laptop follows it.
+	alice.expectRedirect(alice.post("/browse/OPS-1/comments", url.Values{"body": {"From the laptop, after the move."}}), "/browse/OPS-1#comment-")
+
+	if page := aliceA.get("/browse/OPS-1").body; !strings.Contains(page, "From the laptop, after the move.") {
+		t.Errorf("the public server doesn't have the laptop's comment: %.3000s", page)
+	}
+
+	aliceA.expectRedirect(aliceA.post("/browse/OPS-1/comments", url.Values{"body": {"From the new home."}}), "/browse/OPS-1#comment-")
+	a.app.Federation.Deliver(testutil.Context(t))
+
+	if page := alice.get("/browse/OPS-1").body; !strings.Contains(page, "From the new home.") {
+		t.Errorf("the laptop doesn't have the new home's comment: %.3000s", page)
+	}
+}

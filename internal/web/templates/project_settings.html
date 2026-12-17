@@ -37,6 +37,13 @@
   {{end}}
 </section>
 {{end}}
+{{with .Data.MoveTargets}}
+<section class="card">
+  <h2>Move</h2>
+  <p>Another server can become this project's home, such as one that stays on when this one is off. It needs one of its people to be an administrator of the project, since only the home's own people manage it. This server then keeps a copy that follows it.</p>
+  <div class="buttons">{{range .}}<a class="button outline" href="/projects/{{$.Data.Membership.Key}}/move/{{.ID}}">Move to {{.Host}}</a>{{end}}</div>
+</section>
+{{end}}
 <section class="card danger-zone">
   <h2>Delete</h2>
   <p>Deleting the project deletes its tasks, comments, history, and attachments for every member. There is no undo.</p>

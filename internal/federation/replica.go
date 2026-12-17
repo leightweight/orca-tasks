@@ -613,13 +613,6 @@ func (a *applier) comment(ctx context.Context, n *Note) (bool, error) {
 }
 
 func (a *applier) attachment(ctx context.Context, d *Document) error {
-	// This server downloads the file from the attachment's URL, so it must
-	// be the home's.
-	if !strings.HasPrefix(d.ID, homeBase(a.project)+"/federation/attachments/") {
-		a.f.Log.Warn("skipping an attachment that isn't on the project's home", "project", a.project.ID, "attachment", d.ID)
-		return nil
-	}
-
 	issue, err := a.issue(ctx, d.Number)
 	if err != nil {
 		return err

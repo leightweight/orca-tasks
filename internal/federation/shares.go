@@ -130,19 +130,10 @@ func (f *Federation) changeShare(ctx context.Context, project db.Project, princi
 	return f.Store.ChangeShare(ctx, membership.ID, share, store.ShareChange{Replace: d.Replace, Revoke: d.Revoke, At: f.Now()})
 }
 
-// homeShare is a share of a project this server is the home of, by its URL.
+// homeShare is a share of a project this server is the home of, by its URL,
+// which is another server's for a share from before the project moved here.
 func (f *Federation) homeShare(ctx context.Context, project db.Project, shareURL string) (db.Share, error) {
-	rest, ok := strings.CutPrefix(shareURL, f.base()+"/federation/shares/")
-	if !ok {
-		return db.Share{}, refuse("that share isn't on this server")
-	}
-
-	id, err := strconv.ParseInt(rest, 10, 64)
-	if err != nil {
-		return db.Share{}, refuse("that share isn't on this server")
-	}
-
-	share, err := f.Store.GetShareByID(ctx, id)
+	share, err := f.localShare(ctx, shareURL)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && share.ProjectID != project.ID) {
 		return db.Share{}, refuse("the project has no such share")
 	}
@@ -205,11 +196,9 @@ func (f *Federation) guestComment(ctx context.Context, peer db.Peer, project db.
 
 // share applies a share the home sent.
 func (a *applier) share(ctx context.Context, d *ShareDoc) error {
-	if !under(d.ID, homeBase(a.project)+"/federation/shares") {
-		a.f.Log.Warn("skipping a share that isn't on the project's home", "project", a.project.ID, "share", d.ID)
-		return nil
-	}
-
+	// A share's URL only names it, and may be another server's from before
+	// the project moved here. Saving it can't change another project's
+	// share, since the upsert only updates one in this project.
 	issue, err := a.issue(ctx, d.Number)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
