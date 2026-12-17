@@ -256,6 +256,10 @@ func (f *Federation) FetchAttachments(ctx context.Context) {
 	for _, row := range missing {
 		if err := f.fetchAttachment(ctx, row); err != nil && ctx.Err() == nil {
 			f.Log.Warn("downloading an attachment from its home", "attachment", row.ID, "error", err)
+
+			if err := f.Store.SetAttachmentFetchFailed(ctx, row.ID); err != nil {
+				f.Log.Warn("recording a failed download", "attachment", row.ID, "error", err)
+			}
 		}
 	}
 }

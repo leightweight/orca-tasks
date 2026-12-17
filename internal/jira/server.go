@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/leightweight/orca-tasks/internal/text"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/leightweight/orca-tasks/internal/attachments"
@@ -326,9 +328,9 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeError(w, http.StatusNotFound, "Not found.")
 	case errors.Is(err, store.ErrHomeUnreachable):
-		writeError(w, http.StatusServiceUnavailable, capitalize(err.Error())+".")
+		writeError(w, http.StatusServiceUnavailable, text.Capitalize(err.Error())+".")
 	case store.IsFederationError(err):
-		writeError(w, http.StatusConflict, capitalize(err.Error())+".")
+		writeError(w, http.StatusConflict, text.Capitalize(err.Error())+".")
 	default:
 		s.Log.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		writeError(w, http.StatusInternalServerError, "The server failed to handle the request.")
@@ -447,10 +449,3 @@ func (s *Server) person(ctx context.Context, c *Caller, projectID int64, usernam
 }
 
 // capitalize upper-cases a message's first letter.
-func capitalize(s string) string {
-	if s == "" {
-		return s
-	}
-
-	return strings.ToUpper(s[:1]) + s[1:]
-}

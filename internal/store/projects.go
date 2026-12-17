@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -338,7 +339,7 @@ func (s *Store) CreateAgent(ctx context.Context, ownerID int64, name, displayNam
 
 		agent, err = q.CreateAgent(ctx, db.CreateAgentParams{
 			Username:    owner.Username + AgentSeparator + name,
-			DisplayName: cmpOr(strings.TrimSpace(displayName), name),
+			DisplayName: cmp.Or(strings.TrimSpace(displayName), name),
 			OwnerID:     &ownerID,
 		})
 		if err != nil {
@@ -352,16 +353,6 @@ func (s *Store) CreateAgent(ctx context.Context, ownerID int64, name, displayNam
 	}
 
 	return agent, err
-}
-
-func cmpOr(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-
-	return ""
 }
 
 // FreeKey is the key a user gets for a project they join: the project's key,

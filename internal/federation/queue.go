@@ -4,8 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"time"
+
+	"github.com/leightweight/orca-tasks/internal/text"
 
 	"github.com/leightweight/orca-tasks/internal/store"
 	"github.com/leightweight/orca-tasks/internal/store/db"
@@ -123,7 +124,7 @@ func rejectionReason(err error) string {
 		return "Someone changed this text on the project's home while this edit was waiting."
 	}
 
-	return capitalize(err.Error()) + "."
+	return text.Capitalize(err.Error()) + "."
 }
 
 // homeBack is a project's home answering again: its projects' waiting
@@ -135,14 +136,6 @@ func (f *Federation) homeBack(ctx context.Context, peer db.Peer) {
 	}
 
 	f.Wake()
-}
-
-func capitalize(s string) string {
-	if s == "" {
-		return s
-	}
-
-	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // Queued is what a waiting change does, for showing it: a new issue's

@@ -8,6 +8,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/leightweight/orca-tasks/internal/text"
+
 	"github.com/leightweight/orca-tasks/internal/store"
 	"github.com/leightweight/orca-tasks/internal/store/db"
 )
@@ -222,7 +224,7 @@ func (w *Web) createShare(rw http.ResponseWriter, r *http.Request) {
 		CreatedAt: now,
 	})
 	if store.IsFederationError(err) {
-		again(capitalize(err.Error()) + ".")
+		again(text.Capitalize(err.Error()) + ".")
 		return
 	}
 
@@ -318,7 +320,7 @@ func (w *Web) changeShare(rw http.ResponseWriter, r *http.Request) {
 
 	err := w.Store.ChangeShare(r.Context(), membership.ID, s.Share, change)
 	if store.IsFederationError(err) {
-		w.redirectError(rw, r, back, capitalize(err.Error())+".")
+		w.redirectError(rw, r, back, text.Capitalize(err.Error())+".")
 		return
 	}
 

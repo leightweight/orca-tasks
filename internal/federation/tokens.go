@@ -2,6 +2,7 @@ package federation
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -230,7 +231,7 @@ func (f *Federation) approveRedeemer(ctx context.Context, req redeemRequest) (re
 		if base != "" {
 			peer, err = f.approveServer(ctx, q, base, req.PublicKey)
 		} else {
-			answer.Name = cmpOr(deref(t.Name), req.Name)
+			answer.Name = cmp.Or(deref(t.Name), req.Name)
 			peer, err = f.approveLocal(ctx, q, answer.Name, req.PublicKey, t.Name != nil)
 		}
 
@@ -248,7 +249,7 @@ func (f *Federation) approveRedeemer(ctx context.Context, req redeemRequest) (re
 		return redeemAnswer{}, err
 	}
 
-	f.Log.Info("approved a server with a federation token", "server", cmpOr(answer.Name, base))
+	f.Log.Info("approved a server with a federation token", "server", cmp.Or(answer.Name, base))
 	f.Wake()
 
 	return answer, nil
@@ -301,7 +302,7 @@ func (f *Federation) approveLocal(ctx context.Context, q *db.Queries, name strin
 // the token, redeems the code, and approves the other server. A local server
 // takes the name it gets and opens its connection; a public server turns
 // federation on, since the other server reads its key.
-func (f *Federation) Redeem(ctx context.Context, tokenText string) error {
+func (f *Federation) Redeem(ctx context.Context, tokenText string) (err error) {
 	t, err := decodeToken(tokenText)
 	if err != nil {
 		return err
@@ -342,15 +343,17 @@ func (f *Federation) Redeem(ctx context.Context, tokenText string) error {
 	req := redeemRequest{Code: t.Code, PublicKey: f.PublicKey()}
 
 	if connecting {
-		req.Name = cmpOr(t.Name, localName())
+		req.Name = cmp.Or(t.Name, localName())
 	} else {
 		// The other server reads this one's key, which only answers while
 		// federation is on.
-		enabled, err := f.Enabled(ctx)
-		if err != nil {
-			return err
+		enabled, enabledErr := f.Enabled(ctx)
+		if enabledErr != nil {
+			return enabledErr
 		}
 
+		// If redeeming fails, federation goes back off. The deferred check
+		// reads Redeem's own error.
 		if !enabled {
 			if err := f.Store.SetFederationEnabled(ctx, true); err != nil {
 				return err

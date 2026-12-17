@@ -11,7 +11,7 @@ import (
 )
 
 const getAttachment = `-- name: GetAttachment :one
-SELECT  id, project_id, issue_id, uploader_id, filename, mime_type, size, sha256, created_at, object_url, fetched_at
+SELECT  id, project_id, issue_id, uploader_id, filename, mime_type, size, sha256, created_at, object_url, fetched_at, fetch_failed_at
 FROM    attachments
 WHERE   id = $1
 `
@@ -32,6 +32,7 @@ func (q *Queries) GetAttachment(ctx context.Context, id int64) (Attachment, erro
 		&i.CreatedAt,
 		&i.ObjectUrl,
 		&i.FetchedAt,
+		&i.FetchFailedAt,
 	)
 	return i, err
 }

@@ -383,7 +383,7 @@ Its administration, such as adding members or renaming it, happens on the home.
 
 ### Changes
 
-The home logs every change to a project that another server follows, in the same transaction as the change, with a sequence number.
+The home logs every change to a project that another server follows, or ever did, in the same transaction as the change, with a sequence number, so a server that follows it again gets what it missed.
 A replica applies the log in order and remembers the last number it applied.
 The transaction that logs a change also sends a Postgres `NOTIFY`, which wakes the home's delivery loop to send new entries to each follower.
 The loop also runs every 30 seconds, to retry deliveries that failed.
@@ -417,6 +417,7 @@ Attachment IDs belong to the server that numbered them, so a replica stores text
 It rewrites links to the home's `/secure/attachment/{id}` when it applies text from the home, and back when it sends text home.
 A replica downloads each file from its home's project with a signed request, at `/federation/projects/{id}/attachment`, naming the attachment by its URL, in the background, and checks it against its SHA-256 digest.
 It never fetches a URL the home sent, which could point anywhere.
+A download that fails waits ten minutes before the next try, so it doesn't hold up newer ones.
 An upload on a replica goes to the home first as a signed POST of the file's bytes, and the replica keeps its own copy of the file without downloading it back.
 
 ### Shares across servers
@@ -448,6 +449,7 @@ Once nobody on the replica's server is a member, the replica deletes its copy, s
 A replica's administrators manage other members on the home, so its members page offers only leaving.
 
 When the home removes the last of a server's members, the home stops sending it changes, and its copy stays read-only.
+If one of them is invited again and joins, a fresh copy replaces the read-only one, since it missed what changed meanwhile.
 Deleting a project on its home tells its replicas, which keep their copies read-only too.
 
 A member of a replica whose home deleted the project, or whose home server is no longer approved, can make the copy a project of the server's own from the project's settings.
@@ -464,6 +466,7 @@ A local server can move its project to its public server this way.
 
 Every server with a copy must have every change first, since the new home's log starts where the old one stopped, so the old home delivers what it can and refuses to move while any copy is behind.
 It sends the new home a `Move` with the last change's number, and the new home refuses unless it has that change.
+The old home keeps the project locked from that check until it is a copy, so no change logs in between: one that waits for the lock finds the project moved and fails, and one from another server's copy goes to its queue.
 The new home's copy becomes the project: it numbers new tasks after the highest it has, follows every server with members, the old home included, and marks any changes it was holding for the old home as not delivered.
 The old home then becomes a copy of the new one, and tells the other copies, which follow the new home if they trust it and otherwise keep their copies read-only.
 Comments, attachments, and shares keep the URLs they had, which name them on every server, and the new home finds them by those URLs.

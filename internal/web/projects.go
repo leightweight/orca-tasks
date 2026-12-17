@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/leightweight/orca-tasks/internal/text"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/leightweight/orca-tasks/internal/jira"
@@ -51,7 +53,7 @@ func (w *Web) createProject(rw http.ResponseWriter, r *http.Request) {
 
 	project, err := w.Store.CreateProject(ctx, user.ID, r.PostFormValue("key"), r.PostFormValue("name"))
 	if errors.Is(err, store.ErrInvalidKey) {
-		w.fail(rw, r, "project_new", "New project", capitalize(err.Error())+".", formPage{Form: r.PostForm})
+		w.fail(rw, r, "project_new", "New project", text.Capitalize(err.Error())+".", formPage{Form: r.PostForm})
 		return
 	}
 
@@ -115,13 +117,13 @@ func (w *Web) adminMembership(rw http.ResponseWriter, r *http.Request) (db.GetMe
 func (w *Web) writeFailed(rw http.ResponseWriter, r *http.Request, back string, err error) {
 	if errors.Is(err, store.ErrQueued) {
 		page, _, _ := strings.Cut(back, "#")
-		w.redirect(rw, r, page+"#waiting", capitalize(err.Error())+".")
+		w.redirect(rw, r, page+"#waiting", text.Capitalize(err.Error())+".")
 
 		return
 	}
 
 	if store.IsFederationError(err) {
-		w.redirectError(rw, r, back, capitalize(err.Error())+".")
+		w.redirectError(rw, r, back, text.Capitalize(err.Error())+".")
 		return
 	}
 
@@ -301,8 +303,8 @@ func filterJQL(filters url.Values) string {
 		}
 	}
 
-	if text := strings.TrimSpace(filters.Get("q")); text != "" {
-		clauses = append(clauses, "text ~ "+jqlString(text))
+	if search := strings.TrimSpace(filters.Get("q")); search != "" {
+		clauses = append(clauses, "text ~ "+jqlString(search))
 	}
 
 	order := map[string]string{
@@ -337,7 +339,7 @@ func (w *Web) projectTasks(rw http.ResponseWriter, r *http.Request) {
 		Catalog: w.Catalog,
 	}
 
-	waiting, err := w.Store.ProjectQueuedIssues(ctx, row.Project.ID)
+	waiting, err := w.Store.ProjectQueuedIssues(ctx, db.ProjectQueuedIssuesParams{ProjectID: row.Project.ID, PrincipalID: user.ID})
 	if err != nil {
 		w.serverError(rw, r, err)
 		return
@@ -391,7 +393,7 @@ func (w *Web) projectTasks(rw http.ResponseWriter, r *http.Request) {
 
 	query, err := jira.ParseJQL(page.JQL)
 	if err != nil {
-		page.Problem = capitalize(err.Error()) + "."
+		page.Problem = text.Capitalize(err.Error()) + "."
 		w.render(rw, r, http.StatusOK, "project_tasks", "Tasks", page)
 
 		return
@@ -572,7 +574,7 @@ func (w *Web) moveProject(rw http.ResponseWriter, r *http.Request) {
 	back := "/projects/" + membership.Key + "/settings"
 
 	if err := w.Federation.MoveProject(r.Context(), project, peer.ID); err != nil {
-		w.redirectError(rw, r, back, capitalize(err.Error())+".")
+		w.redirectError(rw, r, back, text.Capitalize(err.Error())+".")
 		return
 	}
 
@@ -604,7 +606,7 @@ func (w *Web) forkProject(rw http.ResponseWriter, r *http.Request) {
 
 	err := w.Store.ForkProject(r.Context(), row.Project.ID, currentUser(r.Context()).ID)
 	if errors.Is(err, store.ErrNotForkable) {
-		w.redirectError(rw, r, back, capitalize(err.Error())+".")
+		w.redirectError(rw, r, back, text.Capitalize(err.Error())+".")
 		return
 	}
 
@@ -640,7 +642,7 @@ func (w *Web) setHosting(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
-		w.redirectError(rw, r, back, capitalize(err.Error())+".")
+		w.redirectError(rw, r, back, text.Capitalize(err.Error())+".")
 		return
 	}
 
@@ -666,7 +668,7 @@ func (w *Web) changeKey(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	if errors.Is(err, store.ErrInvalidKey) || errors.Is(err, store.ErrKeyTaken) {
-		w.redirectError(rw, r, back, capitalize(err.Error())+".")
+		w.redirectError(rw, r, back, text.Capitalize(err.Error())+".")
 		return
 	}
 
@@ -692,7 +694,7 @@ func (w *Web) renameProject(rw http.ResponseWriter, r *http.Request) {
 
 	if err := w.Store.SetProjectName(r.Context(), row.Membership.ID, row.Project.ID, name); err != nil {
 		if store.IsFederationError(err) {
-			w.redirectError(rw, r, "/projects/"+row.Membership.Key+"/settings", capitalize(err.Error())+".")
+			w.redirectError(rw, r, "/projects/"+row.Membership.Key+"/settings", text.Capitalize(err.Error())+".")
 			return
 		}
 

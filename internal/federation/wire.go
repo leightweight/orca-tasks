@@ -413,7 +413,7 @@ func (f *Federation) entry(ctx context.Context, p *people, row db.ProjectLog) (E
 		}
 
 		if c.Share != nil {
-			out.Note.Share = f.shareURL(*c.Share, nil)
+			out.Note.Share = f.shareURL(*c.Share, c.ShareURL)
 		}
 	}
 
@@ -430,7 +430,7 @@ func (f *Federation) entry(ctx context.Context, p *people, row db.ProjectLog) (E
 	}
 
 	if e.Share != nil {
-		if out.Share, err = f.shareDoc(ctx, p, e.Number, e.Share, nil); err != nil {
+		if out.Share, err = f.shareDoc(ctx, p, e.Number, e.Share, e.Share.ObjectURL); err != nil {
 			return Entry{}, err
 		}
 	}

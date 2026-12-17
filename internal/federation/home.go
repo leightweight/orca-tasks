@@ -145,20 +145,19 @@ func (f *Federation) acceptInvite(ctx context.Context, peer db.Peer, a Activity)
 		return http.StatusOK, Answer{Type: "Accept", Object: a.ID, Result: invite.ProjectUrl}, nil
 	}
 
-	err = f.Store.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
-		if n, err := q.AnswerInvite(ctx, invite.ID); err != nil || n == 0 {
-			return err
-		}
-
-		// Following first means the new member's arrival is in the log the
-		// replica reads after its snapshot.
-		return q.AddFollower(ctx, db.AddFollowerParams{ProjectID: *invite.ProjectID, PeerID: peer.ID})
-	})
-	if err != nil {
+	// Following first means the new member's arrival is in the log the
+	// replica reads after its snapshot. The invitation counts as answered only
+	// once the member is added, so a failure leaves it for the replica to
+	// send again.
+	if err := f.Store.AddFollower(ctx, db.AddFollowerParams{ProjectID: *invite.ProjectID, PeerID: peer.ID}); err != nil {
 		return 0, nil, err
 	}
 
 	if _, err := f.Store.AddMember(ctx, *invite.ProjectID, invitee.ID, invite.Role); err != nil {
+		return 0, nil, err
+	}
+
+	if _, err := f.Store.AnswerInvite(ctx, invite.ID); err != nil {
 		return 0, nil, err
 	}
 
@@ -268,7 +267,7 @@ func (f *Federation) buildSnapshot(ctx context.Context, q *db.Queries, project d
 		}
 
 		if c.ShareID != nil {
-			note.Share = f.shareURL(*c.ShareID, nil)
+			note.Share = f.shareURL(*c.ShareID, row.ShareObjectUrl)
 		}
 
 		snap.Comments = append(snap.Comments, note)
@@ -471,7 +470,7 @@ func (f *Federation) change(ctx context.Context, peer db.Peer, a Activity) (int,
 		case a.Type == "Update" && objectType(a) == "Share":
 			err = f.changeShare(ctx, project, principal, membership, a)
 		case a.Type == "Update":
-			err = f.update(ctx, project, membership, a)
+			err = f.update(ctx, peer, project, membership, a)
 		case a.Type == "Create":
 			err = f.comment(ctx, project, membership, a)
 		case a.Type == "Delete":
@@ -618,7 +617,7 @@ func (f *Federation) offer(ctx context.Context, project db.Project, membership d
 	return strconv.Itoa(int(issue.Number)), nil
 }
 
-func (f *Federation) update(ctx context.Context, project db.Project, membership db.Membership, a Activity) error {
+func (f *Federation) update(ctx context.Context, peer db.Peer, project db.Project, membership db.Membership, a Activity) error {
 	var e Edit
 	if err := json.Unmarshal(a.Object, &e); err != nil {
 		return badRequest("an Update carries an Edit")
@@ -651,22 +650,21 @@ func (f *Federation) update(ctx context.Context, project db.Project, membership 
 		return err
 	}
 
-	if err := f.Store.UpdateIssue(ctx, f.Catalog, membership.ID, issue.ID, change); err != nil {
-		return err
+	// The comment saves with the edit, under its URL on the replica, which
+	// must be the replica's. One the home already has is a retry.
+	if strings.TrimSpace(e.Comment) != "" {
+		if !under(e.CommentID, peer.BaseUrl) {
+			return badRequest("a comment's ID must be on the server that sends it")
+		}
+
+		if _, err := f.Store.GetCommentByObjectURL(ctx, &e.CommentID); errors.Is(err, pgx.ErrNoRows) {
+			change.Comment, change.CommentObjectURL = e.Comment, &e.CommentID
+		} else if err != nil {
+			return err
+		}
 	}
 
-	if strings.TrimSpace(e.Comment) == "" {
-		return nil
-	}
-
-	issue, err = f.issueByNumber(ctx, project, e.Number)
-	if err != nil {
-		return err
-	}
-
-	_, err = f.Store.AddRemoteComment(ctx, membership.ID, issue, e.Comment, &e.CommentID)
-
-	return err
+	return f.Store.UpdateIssue(ctx, f.Catalog, membership.ID, issue.ID, change)
 }
 
 // validate checks the catalog IDs a change sets, since another server sent

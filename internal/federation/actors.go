@@ -1,6 +1,7 @@
 package federation
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/x509"
@@ -231,7 +232,7 @@ func (f *Federation) recordRemoteActor(ctx context.Context, peer db.Peer, actorU
 	if actor.AttributedTo == "" {
 		return f.Store.UpsertRemoteUser(ctx, db.UpsertRemoteUserParams{
 			Username:    RemoteUsername(actor.PreferredUsername, peer.Host),
-			DisplayName: remoteDisplayName(cmpOr(actor.Name, actor.PreferredUsername), peer.Host),
+			DisplayName: remoteDisplayName(cmp.Or(actor.Name, actor.PreferredUsername), peer.Host),
 			PeerID:      &peer.ID,
 			ActorUrl:    &actor.ID,
 		})
@@ -244,7 +245,7 @@ func (f *Federation) recordRemoteActor(ctx context.Context, peer db.Peer, actorU
 
 	return f.Store.UpsertRemoteAgent(ctx, db.UpsertRemoteAgentParams{
 		Username:    RemoteUsername(actor.PreferredUsername, peer.Host),
-		DisplayName: remoteDisplayName(cmpOr(actor.Name, actor.PreferredUsername), peer.Host),
+		DisplayName: remoteDisplayName(cmp.Or(actor.Name, actor.PreferredUsername), peer.Host),
 		OwnerID:     &owner.ID,
 		PeerID:      &peer.ID,
 		ActorUrl:    &actor.ID,
@@ -268,14 +269,4 @@ func (f *Federation) remotePrincipal(ctx context.Context, peer db.Peer, actorURL
 	}
 
 	return f.recordRemoteActor(ctx, peer, actorURL)
-}
-
-func cmpOr(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-
-	return ""
 }

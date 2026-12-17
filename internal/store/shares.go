@@ -64,7 +64,10 @@ func (s *Store) addGuestComment(ctx context.Context, share db.Share, issue db.Is
 
 		return logEvent(ctx, q, issue.ProjectID, Event{
 			Type: EventCommentAdded, Guest: share.Name, At: comment.CreatedAt, Number: issue.Number,
-			Comment: &CommentState{ID: comment.ID, ObjectURL: objectURL, Guest: share.Name, Share: &share.ID, Body: body, Created: comment.CreatedAt},
+			Comment: &CommentState{
+				ID: comment.ID, ObjectURL: objectURL, Guest: share.Name, Share: &share.ID, ShareURL: share.ObjectUrl,
+				Body: body, Created: comment.CreatedAt,
+			},
 		})
 	})
 
@@ -141,7 +144,7 @@ func logShare(ctx context.Context, q *db.Queries, share db.Share, number int32, 
 	return logEvent(ctx, q, share.ProjectID, Event{
 		Type: EventShareSaved, Actor: &actor, Number: number,
 		Share: &ShareState{
-			ID: share.ID, Creator: share.CreatorID, Name: share.Name, Generation: share.Generation,
+			ID: share.ID, ObjectURL: share.ObjectUrl, Creator: share.CreatorID, Name: share.Name, Generation: share.Generation,
 			Created: share.CreatedAt, Expires: share.ExpiresAt, Revoked: share.RevokedAt,
 		},
 	})

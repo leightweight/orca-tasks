@@ -137,8 +137,10 @@ type IssueChange struct {
 	AddLabels    []string
 	RemoveLabels []string
 
-	// Comment, if not empty, is added along with the change.
-	Comment string
+	// Comment, if not empty, is added along with the change, in the same
+	// transaction. CommentObjectURL is its URL on the replica that made it.
+	Comment          string
+	CommentObjectURL *string
 
 	// ExpectSummary and ExpectDescription, if set, are the values the change
 	// started from. If the issue's value has changed since, UpdateIssue fails
@@ -301,7 +303,7 @@ func (s *Store) updateIssue(ctx context.Context, catalog *Catalog, actor, issueI
 		}
 
 		if strings.TrimSpace(change.Comment) != "" {
-			_, err := addComment(ctx, q, actor, i, change.Comment, nil)
+			_, err := addComment(ctx, q, actor, i, change.Comment, change.CommentObjectURL)
 			return err
 		}
 

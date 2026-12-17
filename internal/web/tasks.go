@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/leightweight/orca-tasks/internal/text"
+
 	"github.com/leightweight/orca-tasks/internal/store"
 	"github.com/leightweight/orca-tasks/internal/store/db"
 )
@@ -274,7 +276,7 @@ func (w *Web) createTask(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	if store.IsFederationError(err) {
-		w.renderTaskForm(rw, r, http.StatusConflict, row.Membership.Key, "New task", capitalize(err.Error())+".", form)
+		w.renderTaskForm(rw, r, http.StatusConflict, row.Membership.Key, "New task", text.Capitalize(err.Error())+".", form)
 		return
 	}
 
@@ -427,7 +429,7 @@ func (w *Web) updateTask(rw http.ResponseWriter, r *http.Request) {
 
 	err = w.Store.UpdateIssue(store.WithQueue(ctx), w.Catalog, actor.Membership.ID, row.Issue.ID, change)
 	if errors.Is(err, store.ErrQueued) {
-		w.redirect(rw, r, "/browse/"+key+"#waiting", capitalize(err.Error())+".")
+		w.redirect(rw, r, "/browse/"+key+"#waiting", text.Capitalize(err.Error())+".")
 		return
 	}
 
@@ -439,7 +441,7 @@ func (w *Web) updateTask(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	if store.IsFederationError(err) {
-		w.renderTaskForm(rw, r, http.StatusConflict, row.ProjectKey, title, capitalize(err.Error())+".", form)
+		w.renderTaskForm(rw, r, http.StatusConflict, row.ProjectKey, title, text.Capitalize(err.Error())+".", form)
 		return
 	}
 

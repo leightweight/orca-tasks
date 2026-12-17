@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -287,7 +288,7 @@ func (im *importer) project(ctx context.Context, p ImportProject, taken []string
 		return ImportedProject{}, fmt.Errorf("%s already uses the key %s for another project; rename that one first", im.owner.Username, key)
 	}
 
-	project, err := im.q.InsertProject(ctx, db.InsertProjectParams{Key: key, Name: cmpOr(strings.TrimSpace(p.Name), key)})
+	project, err := im.q.InsertProject(ctx, db.InsertProjectParams{Key: key, Name: cmp.Or(strings.TrimSpace(p.Name), key)})
 	if err != nil {
 		return ImportedProject{}, err
 	}

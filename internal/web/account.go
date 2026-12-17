@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/leightweight/orca-tasks/internal/text"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/leightweight/orca-tasks/internal/auth"
@@ -58,7 +60,7 @@ func (w *Web) changePassword(rw http.ResponseWriter, r *http.Request) {
 
 	keys := []string{"ip:" + w.ClientIP(r), "user:" + user.Username}
 	if !w.Limiter.Attempt(ctx, keys...) {
-		w.redirectError(rw, r, "/account", capitalize(errTooManyAttempts.Error())+".")
+		w.redirectError(rw, r, "/account", text.Capitalize(errTooManyAttempts.Error())+".")
 		return
 	}
 
@@ -330,7 +332,7 @@ func (w *Web) createAgent(rw http.ResponseWriter, r *http.Request) {
 
 	agent, err := w.Store.CreateAgent(r.Context(), user.ID, r.PostFormValue("username"), r.PostFormValue("display_name"))
 	if errors.Is(err, store.ErrInvalidUsername) || errors.Is(err, store.ErrUsernameTaken) {
-		w.fail(rw, r, "agent_new", "New agent", capitalize(err.Error())+".", formPage{Form: r.PostForm})
+		w.fail(rw, r, "agent_new", "New agent", text.Capitalize(err.Error())+".", formPage{Form: r.PostForm})
 		return
 	}
 
@@ -381,12 +383,4 @@ func (w *Web) changeAgent(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	w.redirect(rw, r, "/account/agents", "Saved the agent.")
-}
-
-func capitalize(s string) string {
-	if s == "" {
-		return s
-	}
-
-	return strings.ToUpper(s[:1]) + s[1:]
 }

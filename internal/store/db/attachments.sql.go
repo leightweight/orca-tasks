@@ -65,7 +65,7 @@ VALUES
     ,$6
     ,$7)
 RETURNING
-    id, project_id, issue_id, uploader_id, filename, mime_type, size, sha256, created_at, object_url, fetched_at
+    id, project_id, issue_id, uploader_id, filename, mime_type, size, sha256, created_at, object_url, fetched_at, fetch_failed_at
 `
 
 type InsertAttachmentParams struct {
@@ -101,12 +101,13 @@ func (q *Queries) InsertAttachment(ctx context.Context, arg InsertAttachmentPara
 		&i.CreatedAt,
 		&i.ObjectUrl,
 		&i.FetchedAt,
+		&i.FetchFailedAt,
 	)
 	return i, err
 }
 
 const listAttachments = `-- name: ListAttachments :many
-SELECT   t.id, t.project_id, t.issue_id, t.uploader_id, t.filename, t.mime_type, t.size, t.sha256, t.created_at, t.object_url, t.fetched_at
+SELECT   t.id, t.project_id, t.issue_id, t.uploader_id, t.filename, t.mime_type, t.size, t.sha256, t.created_at, t.object_url, t.fetched_at, t.fetch_failed_at
         ,u.username                                                 AS  uploader_username
         ,u.display_name                                             AS  uploader_name
         ,u.email                                                    AS  uploader_email
@@ -151,6 +152,7 @@ func (q *Queries) ListAttachments(ctx context.Context, issueIds []int64) ([]List
 			&i.Attachment.CreatedAt,
 			&i.Attachment.ObjectUrl,
 			&i.Attachment.FetchedAt,
+			&i.Attachment.FetchFailedAt,
 			&i.UploaderUsername,
 			&i.UploaderName,
 			&i.UploaderEmail,
@@ -167,7 +169,7 @@ func (q *Queries) ListAttachments(ctx context.Context, issueIds []int64) ([]List
 }
 
 const visibleAttachment = `-- name: VisibleAttachment :one
-SELECT   t.id, t.project_id, t.issue_id, t.uploader_id, t.filename, t.mime_type, t.size, t.sha256, t.created_at, t.object_url, t.fetched_at
+SELECT   t.id, t.project_id, t.issue_id, t.uploader_id, t.filename, t.mime_type, t.size, t.sha256, t.created_at, t.object_url, t.fetched_at, t.fetch_failed_at
         ,m.id, m.project_id, m.principal_id, m.role, m.key, m.created_at, m.removed_at
         ,i.number
         ,COALESCE(upp.owner_id, upp.id)::BIGINT AS  uploader_account
@@ -225,6 +227,7 @@ func (q *Queries) VisibleAttachment(ctx context.Context, arg VisibleAttachmentPa
 		&i.Attachment.CreatedAt,
 		&i.Attachment.ObjectUrl,
 		&i.Attachment.FetchedAt,
+		&i.Attachment.FetchFailedAt,
 		&i.Membership.ID,
 		&i.Membership.ProjectID,
 		&i.Membership.PrincipalID,

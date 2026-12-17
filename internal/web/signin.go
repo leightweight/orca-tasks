@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"errors"
@@ -118,7 +119,7 @@ func (w *Web) setup(rw http.ResponseWriter, r *http.Request) {
 	w.startEnrollment(rw, r, enrollment{
 		Purpose:      purposeSetup,
 		Username:     username,
-		DisplayName:  cmpOr(strings.TrimSpace(form.DisplayName), username),
+		DisplayName:  cmp.Or(strings.TrimSpace(form.DisplayName), username),
 		PasswordHash: hash,
 	})
 }
@@ -606,14 +607,4 @@ func (w *Web) logout(rw http.ResponseWriter, r *http.Request) {
 // isLocalPath reports whether a path stays on this site.
 func isLocalPath(path string) bool {
 	return strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//") && !strings.HasPrefix(path, "/\\")
-}
-
-func cmpOr(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-
-	return ""
 }

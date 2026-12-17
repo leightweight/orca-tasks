@@ -212,11 +212,13 @@ ALTER TABLE issue_history
     ,ADD                CHECK (num_nonnulls(actor_id, share_id, guest_name) = 1);
 
 -- An attachment that arrived from another server keeps its URL there, to
--- download the file and to rewrite links to it.
+-- download the file and to rewrite links to it. A download that failed waits
+-- before the next try, so it doesn't hold up newer ones.
 ALTER TABLE attachments
-     ADD COLUMN object_url  TEXT
-                            UNIQUE
-    ,ADD COLUMN fetched_at  TIMESTAMPTZ;
+     ADD COLUMN object_url      TEXT
+                                UNIQUE
+    ,ADD COLUMN fetched_at      TIMESTAMPTZ
+    ,ADD COLUMN fetch_failed_at TIMESTAMPTZ;
 
 CREATE INDEX attachments_unfetched ON attachments(id) WHERE object_url IS NOT NULL AND fetched_at IS NULL;
 

@@ -952,6 +952,9 @@ func TestReconnectingResumesSharedProjects(t *testing.T) {
 		br.expectRedirect(br.post(find(t, removeLink, br.get("/admin/federation").body), nil), "/admin/federation")
 	}
 
+	// The home keeps working while they're apart.
+	aliceA.expectRedirect(aliceA.post("/browse/OPS-1/comments", url.Values{"body": {"While we were apart."}}), "/browse/OPS-1#comment-")
+
 	token := makeToken(t, aliceB, "")
 	aliceA.expectRedirect(aliceA.post("/admin/federation/connect", url.Values{"token": {token}}), "/admin/federation")
 
@@ -959,8 +962,9 @@ func TestReconnectingResumesSharedProjects(t *testing.T) {
 	aliceA.expectRedirect(aliceA.post("/browse/OPS-1/comments", url.Values{"body": {"Back in touch."}}), "/browse/OPS-1#comment-")
 	a.app.Federation.Deliver(testutil.Context(t))
 
-	if page := aliceB.get("/browse/OPS-1").body; !strings.Contains(page, "Back in touch.") {
-		t.Errorf("the copy didn't get the home's comment after reconnecting: %.3000s", page)
+	page := aliceB.get("/browse/OPS-1").body
+	if !strings.Contains(page, "While we were apart.") || !strings.Contains(page, "Back in touch.") {
+		t.Errorf("the copy didn't get the home's comments after reconnecting: %.3000s", page)
 	}
 }
 
@@ -1168,5 +1172,78 @@ func TestALocalServerMovesItsProjectToItsPublicServer(t *testing.T) {
 
 	if page := alice.get("/browse/OPS-1").body; !strings.Contains(page, "From the new home.") {
 		t.Errorf("the laptop doesn't have the new home's comment: %.3000s", page)
+	}
+}
+
+func TestInvitingSomeoneAgainAfterRemovingThem(t *testing.T) {
+	t.Parallel()
+
+	a, b, aliceA, aliceB := sharedProject(t)
+	remote := "alice@" + b.host()
+
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/members/"+url.PathEscape(remote)+"/remove", nil), "/projects/OPS/members")
+	a.app.Federation.Deliver(testutil.Context(t))
+
+	aliceA.expectRedirect(aliceA.post("/browse/OPS-1/comments", url.Values{"body": {"While you were out."}}), "/browse/OPS-1#comment-")
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/members", url.Values{"username": {remote}}), "/projects/OPS/members")
+
+	accept := find(t, regexpFor(`action="(/invitations/\d+/accept)"`), aliceB.get("/projects").body)
+	aliceB.expectRedirect(aliceB.post(accept, nil), "/projects/OPS/tasks")
+
+	// The new copy has what changed while they were out, and follows again.
+	if page := aliceB.get("/browse/OPS-1").body; !strings.Contains(page, "While you were out.") {
+		t.Errorf("the copy after rejoining doesn't have the home's comment: %.3000s", page)
+	}
+
+	aliceB.expectRedirect(aliceB.post("/browse/OPS-1/comments", url.Values{"body": {"Back again."}}), "/browse/OPS-1#comment-")
+
+	if page := aliceA.get("/browse/OPS-1").body; !strings.Contains(page, "Back again.") {
+		t.Errorf("the home doesn't have the rejoined member's comment: %.3000s", page)
+	}
+}
+
+func TestAFailedRedemptionLeavesFederationOff(t *testing.T) {
+	t.Parallel()
+
+	a, b, c := newSite(t), newSite(t), newSite(t)
+	aliceA, _ := signUp(t, a)
+	aliceB, _ := signUp(t, b)
+	aliceC, _ := signUp(t, c)
+
+	token := makeToken(t, aliceA, "")
+	aliceB.expectRedirect(aliceB.post("/admin/federation/connect", url.Values{"token": {token}}), "/admin/federation")
+
+	// The token is used up, so c's redemption fails.
+	aliceC.expectRedirect(aliceC.post("/admin/federation/connect", url.Values{"token": {token}}), "/admin/federation")
+
+	if enabled, err := c.app.Federation.Enabled(testutil.Context(t)); err != nil || enabled {
+		t.Errorf("federation is on after a failed redemption: %v, %v", enabled, err)
+	}
+}
+
+func TestRevokingAShareAfterAMoveReachesTheOldHome(t *testing.T) {
+	t.Parallel()
+
+	a, b, aliceA, aliceB := sharedProject(t)
+
+	// The share is made on a, the home, and its guest uses a's link.
+	link := createShare(t, aliceA, "Tyler", "30")
+	shareID := shareLinkPattern.FindStringSubmatch(`"` + link + `"`)[2]
+	tyler := a.browser()
+	tyler.get(link)
+
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/members/"+url.PathEscape("alice@"+b.host())+"/role", url.Values{"role": {"admin"}}), "/projects/OPS/members")
+	a.app.Federation.Deliver(testutil.Context(t))
+
+	move := find(t, regexpFor(`href="(/projects/OPS/move/\d+)"`), aliceA.get("/projects/OPS/settings").body)
+	aliceA.expectRedirect(aliceA.post(move, nil), "/projects/OPS/settings")
+
+	// b, the new home, revokes it, and a's copy locks the guest out.
+	revoke := find(t, regexpFor(`href="(/browse/OPS-1/shares/\d+/revoke)"`), aliceB.get("/browse/OPS-1/shares").body)
+	aliceB.expectRedirect(aliceB.post(revoke, nil), "/browse/OPS-1/shares")
+	b.app.Federation.Deliver(testutil.Context(t))
+
+	if r := tyler.get("/shared/" + shareID); r.status != http.StatusNotFound {
+		t.Errorf("the guest's page on the old home after revoking on the new one: status %d, want 404", r.status)
 	}
 }

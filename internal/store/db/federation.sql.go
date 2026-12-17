@@ -51,11 +51,14 @@ WITH next AS (
         SET     log_seq = log_seq + 1
         WHERE   id = $1
                 AND home_peer_id IS NULL
-                AND EXISTS (
-                        SELECT  1
-                        FROM    project_followers   f
-                        WHERE   f.project_id = $1
-                    )
+                AND (
+                    log_seq > 0
+                    OR  EXISTS (
+                            SELECT  1
+                            FROM    project_followers   f
+                            WHERE   f.project_id = $1
+                        )
+                )
         RETURNING
             log_seq
     )
@@ -78,7 +81,8 @@ type AppendProjectLogParams struct {
 }
 
 // Logs a change to a project, if this server is its home and another server
-// follows it. The project's row lock orders the log the way the changes
+// follows it, or ever did, so a server that follows it again later gets what
+// it missed. The project's row lock orders the log the way the changes
 // happened.
 func (q *Queries) AppendProjectLog(ctx context.Context, arg AppendProjectLogParams) (int64, error) {
 	result, err := q.db.Exec(ctx, appendProjectLog, arg.ProjectID, arg.Origin, arg.Event)
@@ -516,7 +520,7 @@ func (q *Queries) GetAnyPeerByHost(ctx context.Context, host string) (Peer, erro
 }
 
 const getAttachmentByID = `-- name: GetAttachmentByID :one
-SELECT  id, project_id, issue_id, uploader_id, filename, mime_type, size, sha256, created_at, object_url, fetched_at
+SELECT  id, project_id, issue_id, uploader_id, filename, mime_type, size, sha256, created_at, object_url, fetched_at, fetch_failed_at
 FROM    attachments
 WHERE   id = $1
 `
@@ -536,12 +540,13 @@ func (q *Queries) GetAttachmentByID(ctx context.Context, id int64) (Attachment, 
 		&i.CreatedAt,
 		&i.ObjectUrl,
 		&i.FetchedAt,
+		&i.FetchFailedAt,
 	)
 	return i, err
 }
 
 const getAttachmentByObjectURL = `-- name: GetAttachmentByObjectURL :one
-SELECT  id, project_id, issue_id, uploader_id, filename, mime_type, size, sha256, created_at, object_url, fetched_at
+SELECT  id, project_id, issue_id, uploader_id, filename, mime_type, size, sha256, created_at, object_url, fetched_at, fetch_failed_at
 FROM    attachments
 WHERE   object_url = $1
 `
@@ -561,6 +566,7 @@ func (q *Queries) GetAttachmentByObjectURL(ctx context.Context, objectUrl *strin
 		&i.CreatedAt,
 		&i.ObjectUrl,
 		&i.FetchedAt,
+		&i.FetchFailedAt,
 	)
 	return i, err
 }
@@ -1202,21 +1208,29 @@ const issueQueuedChanges = `-- name: IssueQueuedChanges :many
 SELECT   pc.id, pc.activity_id, pc.project_id, pc.issue_id, pc.principal_id, pc.share_id, pc.kind, pc.activity, pc.state, pc.reason, pc.attempts, pc.next_attempt_at, pc.expires_at, pc.created_at
         ,COALESCE(u.display_name, s.name || ' (Guest)')::TEXT   AS  author_name
 FROM        pending_changes pc
+INNER JOIN  memberships     m   ON  m.project_id = pc.project_id
+                                AND m.principal_id = $1
+                                AND m.removed_at IS NULL
 LEFT JOIN   principals      u   ON  u.id = pc.principal_id
 LEFT JOIN   shares          s   ON  s.id = pc.share_id
-WHERE   pc.issue_id = $1
+WHERE   pc.issue_id = $2
 ORDER BY pc.id
 `
+
+type IssueQueuedChangesParams struct {
+	PrincipalID int64
+	IssueID     *int64
+}
 
 type IssueQueuedChangesRow struct {
 	PendingChange PendingChange
 	AuthorName    string
 }
 
-// An issue's waiting and undelivered changes, with who made each. The caller
-// has already found the issue among those it can see.
-func (q *Queries) IssueQueuedChanges(ctx context.Context, issueID *int64) ([]IssueQueuedChangesRow, error) {
-	rows, err := q.db.Query(ctx, issueQueuedChanges, issueID)
+// An issue's waiting and undelivered changes, with who made each, for a
+// member of its project.
+func (q *Queries) IssueQueuedChanges(ctx context.Context, arg IssueQueuedChangesParams) ([]IssueQueuedChangesRow, error) {
+	rows, err := q.db.Query(ctx, issueQueuedChanges, arg.PrincipalID, arg.IssueID)
 	if err != nil {
 		return nil, err
 	}
@@ -1456,6 +1470,36 @@ func (q *Queries) LockFederationToken(ctx context.Context, codeHash []byte) (Fed
 		&i.ExpiresAt,
 		&i.UsedAt,
 		&i.PeerID,
+	)
+	return i, err
+}
+
+const lockHomeProject = `-- name: LockHomeProject :one
+SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror
+FROM    projects
+WHERE   id = $1
+        AND home_peer_id IS NULL
+        AND detached_at IS NULL
+FOR UPDATE
+`
+
+// A project this server is the home of, locked so no change logs while it
+// moves.
+func (q *Queries) LockHomeProject(ctx context.Context, id int64) (Project, error) {
+	row := q.db.QueryRow(ctx, lockHomeProject, id)
+	var i Project
+	err := row.Scan(
+		&i.ID,
+		&i.Key,
+		&i.Name,
+		&i.NextNumber,
+		&i.CreatedAt,
+		&i.HomePeerID,
+		&i.HomeUrl,
+		&i.LogSeq,
+		&i.DetachedAt,
+		&i.DetachedReason,
+		&i.Mirror,
 	)
 	return i, err
 }
@@ -1807,11 +1851,19 @@ const projectQueuedIssues = `-- name: ProjectQueuedIssues :many
 SELECT   pc.id, pc.activity_id, pc.project_id, pc.issue_id, pc.principal_id, pc.share_id, pc.kind, pc.activity, pc.state, pc.reason, pc.attempts, pc.next_attempt_at, pc.expires_at, pc.created_at
         ,u.display_name AS  author_name
 FROM        pending_changes pc
+INNER JOIN  memberships     m   ON  m.project_id = pc.project_id
+                                AND m.principal_id = $1
+                                AND m.removed_at IS NULL
 INNER JOIN  principals      u   ON  u.id = pc.principal_id
-WHERE   pc.project_id = $1
+WHERE   pc.project_id = $2
         AND pc.kind = 'issue'
 ORDER BY pc.id
 `
+
+type ProjectQueuedIssuesParams struct {
+	PrincipalID int64
+	ProjectID   int64
+}
 
 type ProjectQueuedIssuesRow struct {
 	PendingChange PendingChange
@@ -1819,9 +1871,9 @@ type ProjectQueuedIssuesRow struct {
 }
 
 // A project's new issues that wait for its home, or that it never took, with
-// who made each.
-func (q *Queries) ProjectQueuedIssues(ctx context.Context, projectID int64) ([]ProjectQueuedIssuesRow, error) {
-	rows, err := q.db.Query(ctx, projectQueuedIssues, projectID)
+// who made each, for a member of the project.
+func (q *Queries) ProjectQueuedIssues(ctx context.Context, arg ProjectQueuedIssuesParams) ([]ProjectQueuedIssuesRow, error) {
+	rows, err := q.db.Query(ctx, projectQueuedIssues, arg.PrincipalID, arg.ProjectID)
 	if err != nil {
 		return nil, err
 	}
@@ -2141,7 +2193,7 @@ VALUES
     ,$9)
 ON CONFLICT (object_url) DO NOTHING
 RETURNING
-    id, project_id, issue_id, uploader_id, filename, mime_type, size, sha256, created_at, object_url, fetched_at
+    id, project_id, issue_id, uploader_id, filename, mime_type, size, sha256, created_at, object_url, fetched_at, fetch_failed_at
 `
 
 type ReplicaInsertAttachmentParams struct {
@@ -2181,6 +2233,7 @@ func (q *Queries) ReplicaInsertAttachment(ctx context.Context, arg ReplicaInsert
 		&i.CreatedAt,
 		&i.ObjectUrl,
 		&i.FetchedAt,
+		&i.FetchFailedAt,
 	)
 	return i, err
 }
@@ -2542,6 +2595,17 @@ func (q *Queries) SentInvites(ctx context.Context, projectID *int64) ([]SentInvi
 	return items, nil
 }
 
+const setAttachmentFetchFailed = `-- name: SetAttachmentFetchFailed :exec
+UPDATE  attachments
+SET     fetch_failed_at = NOW()
+WHERE   id = $1
+`
+
+func (q *Queries) SetAttachmentFetchFailed(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, setAttachmentFetchFailed, id)
+	return err
+}
+
 const setAttachmentFetched = `-- name: SetAttachmentFetched :exec
 UPDATE  attachments
 SET     fetched_at = NOW()
@@ -2721,7 +2785,7 @@ func (q *Queries) ShareQueuedChanges(ctx context.Context, shareID *int64) ([]Pen
 }
 
 const snapshotAttachments = `-- name: SnapshotAttachments :many
-SELECT   a.id, a.project_id, a.issue_id, a.uploader_id, a.filename, a.mime_type, a.size, a.sha256, a.created_at, a.object_url, a.fetched_at
+SELECT   a.id, a.project_id, a.issue_id, a.uploader_id, a.filename, a.mime_type, a.size, a.sha256, a.created_at, a.object_url, a.fetched_at, a.fetch_failed_at
         ,i.number   AS  issue_number
 FROM        attachments a
 INNER JOIN  issues      i   ON  i.id = a.issue_id
@@ -2755,6 +2819,7 @@ func (q *Queries) SnapshotAttachments(ctx context.Context, projectID int64) ([]S
 			&i.Attachment.CreatedAt,
 			&i.Attachment.ObjectUrl,
 			&i.Attachment.FetchedAt,
+			&i.Attachment.FetchFailedAt,
 			&i.IssueNumber,
 		); err != nil {
 			return nil, err
@@ -2769,8 +2834,9 @@ func (q *Queries) SnapshotAttachments(ctx context.Context, projectID int64) ([]S
 
 const snapshotComments = `-- name: SnapshotComments :many
 SELECT   c.id, c.project_id, c.issue_id, c.author_id, c.body, c.created_at, c.updated_at, c.share_id, c.object_url, c.guest_name
-        ,i.number   AS  issue_number
-        ,s.name     AS  share_name
+        ,i.number       AS  issue_number
+        ,s.name         AS  share_name
+        ,s.object_url   AS  share_object_url
 FROM        comments    c
 INNER JOIN  issues      i   ON  i.id = c.issue_id
 LEFT JOIN   shares      s   ON  s.id = c.share_id
@@ -2780,9 +2846,10 @@ ORDER BY c.created_at
 `
 
 type SnapshotCommentsRow struct {
-	Comment     Comment
-	IssueNumber int32
-	ShareName   *string
+	Comment        Comment
+	IssueNumber    int32
+	ShareName      *string
+	ShareObjectUrl *string
 }
 
 func (q *Queries) SnapshotComments(ctx context.Context, projectID int64) ([]SnapshotCommentsRow, error) {
@@ -2807,6 +2874,7 @@ func (q *Queries) SnapshotComments(ctx context.Context, projectID int64) ([]Snap
 			&i.Comment.GuestName,
 			&i.IssueNumber,
 			&i.ShareName,
+			&i.ShareObjectUrl,
 		); err != nil {
 			return nil, err
 		}
@@ -2984,13 +3052,17 @@ func (q *Queries) TouchPeer(ctx context.Context, id int64) error {
 }
 
 const unfetchedAttachments = `-- name: UnfetchedAttachments :many
-SELECT   a.id, a.project_id, a.issue_id, a.uploader_id, a.filename, a.mime_type, a.size, a.sha256, a.created_at, a.object_url, a.fetched_at
+SELECT   a.id, a.project_id, a.issue_id, a.uploader_id, a.filename, a.mime_type, a.size, a.sha256, a.created_at, a.object_url, a.fetched_at, a.fetch_failed_at
         ,p.home_peer_id
         ,p.home_url
 FROM        attachments a
 INNER JOIN  projects    p   ON  p.id = a.project_id
 WHERE   a.object_url IS NOT NULL
         AND a.fetched_at IS NULL
+        AND (
+            a.fetch_failed_at IS NULL
+            OR  a.fetch_failed_at < NOW() - INTERVAL '10 minutes'
+        )
         AND p.home_peer_id IS NOT NULL
         AND p.detached_at IS NULL
 ORDER BY a.id
@@ -2998,22 +3070,24 @@ LIMIT   $1
 `
 
 type UnfetchedAttachmentsRow struct {
-	ID         int64
-	ProjectID  int64
-	IssueID    int64
-	UploaderID int64
-	Filename   string
-	MimeType   string
-	Size       int64
-	Sha256     []byte
-	CreatedAt  time.Time
-	ObjectUrl  *string
-	FetchedAt  *time.Time
-	HomePeerID *int64
-	HomeUrl    *string
+	ID            int64
+	ProjectID     int64
+	IssueID       int64
+	UploaderID    int64
+	Filename      string
+	MimeType      string
+	Size          int64
+	Sha256        []byte
+	CreatedAt     time.Time
+	ObjectUrl     *string
+	FetchedAt     *time.Time
+	FetchFailedAt *time.Time
+	HomePeerID    *int64
+	HomeUrl       *string
 }
 
-// Attachments a replica has the rows of but not the files, oldest first.
+// Attachments a replica has the rows of but not the files, oldest first. One
+// whose download failed waits ten minutes, so it doesn't hold up the rest.
 func (q *Queries) UnfetchedAttachments(ctx context.Context, maxAttachments int32) ([]UnfetchedAttachmentsRow, error) {
 	rows, err := q.db.Query(ctx, unfetchedAttachments, maxAttachments)
 	if err != nil {
@@ -3035,6 +3109,7 @@ func (q *Queries) UnfetchedAttachments(ctx context.Context, maxAttachments int32
 			&i.CreatedAt,
 			&i.ObjectUrl,
 			&i.FetchedAt,
+			&i.FetchFailedAt,
 			&i.HomePeerID,
 			&i.HomeUrl,
 		); err != nil {

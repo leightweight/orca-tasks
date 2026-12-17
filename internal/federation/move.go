@@ -63,37 +63,50 @@ func (f *Federation) MoveProject(ctx context.Context, project db.Project, peerID
 		return err
 	}
 
-	// Every replica needs every change, since the new home's log starts
-	// after them.
-	f.Deliver(ctx)
-
-	lagging, err := f.Store.LaggingFollowers(ctx, project.ID)
-	if err != nil {
-		return err
-	}
-
-	if len(lagging) > 0 {
-		return fmt.Errorf("%s hasn't received every change yet, so the project can't move until it has; try again once it's reachable", strings.Join(lagging, ", "))
-	}
-
-	current, err := f.Store.GetProject(ctx, project.ID)
-	if err != nil {
-		return err
-	}
-
-	object, _ := json.Marshal(moveDoc{To: to.BaseUrl, Seq: current.LogSeq})
-	move := Activity{Context: activityStreams, ID: f.newID(), Type: "Move", Actor: f.ServerActor(), Target: f.ProjectActor(project.ID), Object: object}
-
 	var answer Answer
-	if err := f.Do(ctx, http.MethodPost, to.BaseUrl+"/federation/inbox", move, &answer); err != nil {
-		return fmt.Errorf("asking %s to take the project: %w", to.Host, err)
-	}
 
-	if !under(answer.Result, to.BaseUrl+"/federation/projects") {
-		return fmt.Errorf("%s didn't say where the project is now", to.Host)
-	}
+	var seq int64
 
+	// The project stays locked from the check that every replica is caught
+	// up until it is a replica here, so no change logs in between. A change
+	// that waits for the lock then finds the project moved and fails, and a
+	// replica's goes to its queue.
 	err = f.Store.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		current, err := q.LockHomeProject(ctx, project.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errors.New("only a project's home can move it")
+		}
+
+		if err != nil {
+			return err
+		}
+
+		seq = current.LogSeq
+
+		// Every replica needs every change, since the new home's log starts
+		// after them.
+		f.Deliver(ctx)
+
+		lagging, err := q.LaggingFollowers(ctx, project.ID)
+		if err != nil {
+			return err
+		}
+
+		if len(lagging) > 0 {
+			return fmt.Errorf("%s hasn't received every change yet, so the project can't move until it has; try again once it's reachable", strings.Join(lagging, ", "))
+		}
+
+		object, _ := json.Marshal(moveDoc{To: to.BaseUrl, Seq: seq})
+		move := Activity{Context: activityStreams, ID: f.newID(), Type: "Move", Actor: f.ServerActor(), Target: f.ProjectActor(project.ID), Object: object}
+
+		if err := f.Do(ctx, http.MethodPost, to.BaseUrl+"/federation/inbox", move, &answer); err != nil {
+			return fmt.Errorf("asking %s to take the project: %w", to.Host, err)
+		}
+
+		if !under(answer.Result, to.BaseUrl+"/federation/projects") {
+			return fmt.Errorf("%s didn't say where the project is now", to.Host)
+		}
+
 		base := db.NameOwnCommentsParams{Base: f.base(), ProjectID: project.ID}
 
 		if err := q.NameOwnComments(ctx, base); err != nil {
@@ -132,7 +145,7 @@ func (f *Federation) MoveProject(ctx context.Context, project db.Project, peerID
 		}
 	}
 
-	go f.notifyMoved(context.WithoutCancel(ctx), project, others, moveDoc{To: to.BaseUrl, Project: answer.Result, Seq: current.LogSeq})
+	go f.notifyMoved(context.WithoutCancel(ctx), project, others, moveDoc{To: to.BaseUrl, Project: answer.Result, Seq: seq})
 
 	return nil
 }

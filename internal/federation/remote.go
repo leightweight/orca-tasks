@@ -1,6 +1,7 @@
 package federation
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -245,12 +246,12 @@ func (f *Federation) UpdateIssue(ctx context.Context, project db.Project, actor 
 	}
 
 	if change.Summary != nil {
-		e.OldSummary = cmpPtr(change.ExpectSummary, &issue.Summary)
+		e.OldSummary = cmp.Or(change.ExpectSummary, &issue.Summary)
 	}
 
 	if change.Description != nil {
 		e.Content = new(f.globalize(ctx, project, *change.Description))
-		e.OldContent = new(f.globalize(ctx, project, *cmpPtr(change.ExpectDescription, &issue.Description)))
+		e.OldContent = new(f.globalize(ctx, project, *cmp.Or(change.ExpectDescription, &issue.Description)))
 	}
 
 	if change.SetAssignee && change.Assignee != nil {
@@ -328,16 +329,6 @@ func (f *Federation) DeleteIssue(ctx context.Context, project db.Project, princi
 	_, err = f.send(ctx, project, m.ID, "Delete", issue.Number)
 
 	return err
-}
-
-func cmpPtr[T any](values ...*T) *T {
-	for _, v := range values {
-		if v != nil {
-			return v
-		}
-	}
-
-	return nil
 }
 
 // Leave tells the project's home a user here is leaving it. Once nobody here

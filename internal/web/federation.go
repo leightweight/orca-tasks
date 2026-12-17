@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/leightweight/orca-tasks/internal/text"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/leightweight/orca-tasks/internal/federation"
@@ -92,7 +94,7 @@ func (w *Web) createToken(rw http.ResponseWriter, r *http.Request) {
 
 	token, err := w.Federation.CreateToken(r.Context(), currentUser(r.Context()).ID, name)
 	if err != nil {
-		w.redirectError(rw, r, "/admin/federation", capitalize(err.Error())+".")
+		w.redirectError(rw, r, "/admin/federation", text.Capitalize(err.Error())+".")
 		return
 	}
 
@@ -135,7 +137,7 @@ func (w *Web) redeemToken(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := w.Federation.Redeem(r.Context(), r.PostFormValue("token")); err != nil {
-		w.redirectError(rw, r, "/admin/federation", capitalize(err.Error())+".")
+		w.redirectError(rw, r, "/admin/federation", text.Capitalize(err.Error())+".")
 		return
 	}
 
@@ -285,7 +287,7 @@ func (w *Web) inviteRemote(rw http.ResponseWriter, r *http.Request, page formPag
 
 	invitee, err := w.Federation.Invite(ctx, page.Project, *currentUser(ctx), address, role)
 	if err != nil {
-		w.renderMemberForm(rw, r, capitalize(err.Error())+".", page)
+		w.renderMemberForm(rw, r, text.Capitalize(err.Error())+".", page)
 		return
 	}
 

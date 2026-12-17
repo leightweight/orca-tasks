@@ -1,12 +1,15 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/leightweight/orca-tasks/internal/text"
 
 	"github.com/jackc/pgx/v5"
 
@@ -104,13 +107,13 @@ func (w *Web) createUser(rw http.ResponseWriter, r *http.Request) {
 
 	username, err := store.NormalizeUsername(r.PostFormValue("username"))
 	if err != nil {
-		again(capitalize(err.Error()) + ".")
+		again(text.Capitalize(err.Error()) + ".")
 		return
 	}
 
 	user, err := w.Store.CreateUser(ctx, db.CreateUserParams{
 		Username:    username,
-		DisplayName: cmpOr(strings.TrimSpace(r.PostFormValue("display_name")), username),
+		DisplayName: cmp.Or(strings.TrimSpace(r.PostFormValue("display_name")), username),
 		Email:       strings.TrimSpace(r.PostFormValue("email")),
 		SiteAdmin:   r.PostFormValue("admin") == "1",
 	})

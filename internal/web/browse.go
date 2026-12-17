@@ -309,7 +309,7 @@ func (w *Web) browse(rw http.ResponseWriter, r *http.Request) {
 
 // waiting is an issue's changes that wait for its home, and the home.
 func (w *Web) waiting(ctx context.Context, issue db.Issue) ([]waitingView, string, error) {
-	rows, err := w.Store.IssueQueuedChanges(ctx, &issue.ID)
+	rows, err := w.Store.IssueQueuedChanges(ctx, db.IssueQueuedChangesParams{IssueID: &issue.ID, PrincipalID: currentUser(ctx).ID})
 	if err != nil || len(rows) == 0 {
 		return nil, "", err
 	}

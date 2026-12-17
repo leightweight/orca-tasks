@@ -80,13 +80,16 @@ type HistoryEntry struct {
 }
 
 // CommentState is a comment. ID is this server's ID for it, and ObjectURL its
-// URL on the server that made it, for a comment from another server.
+// URL on the server that made it, for a comment from another server. A
+// guest's comment has its share, and the share's URL if another server made
+// it.
 type CommentState struct {
 	ID        int64     `json:"id"`
 	ObjectURL *string   `json:"objectUrl,omitempty"`
 	Author    *int64    `json:"author,omitempty"`
 	Guest     string    `json:"guest,omitempty"`
 	Share     *int64    `json:"share,omitempty"`
+	ShareURL  *string   `json:"shareUrl,omitempty"`
 	Body      string    `json:"body"`
 	Created   time.Time `json:"created"`
 }
@@ -104,8 +107,11 @@ type AttachmentState struct {
 }
 
 // ShareState is a share link as it is now: made, replaced, or revoked.
+// ObjectURL is its URL on the server that made it, for a share from before
+// the project moved here.
 type ShareState struct {
 	ID         int64      `json:"id"`
+	ObjectURL  *string    `json:"objectUrl,omitempty"`
 	Creator    int64      `json:"creator"`
 	Name       string     `json:"name"`
 	Generation int32      `json:"generation"`
@@ -171,8 +177,24 @@ func logEvent(ctx context.Context, q *db.Queries, projectID int64, e Event) erro
 	}
 
 	logged, err := q.AppendProjectLog(ctx, db.AppendProjectLogParams{ProjectID: projectID, Origin: origin(ctx), Event: payload})
-	if err != nil || logged == 0 {
+	if err != nil {
 		return err
+	}
+
+	// Nothing logged: the project isn't federated, or it moved to another
+	// server while this change waited for its lock, and the change belongs
+	// there now.
+	if logged == 0 {
+		project, err := q.GetProject(ctx, projectID)
+		if err != nil {
+			return err
+		}
+
+		if project.HomePeerID != nil {
+			return ErrReplica
+		}
+
+		return nil
 	}
 
 	return q.NotifyFederation(ctx)

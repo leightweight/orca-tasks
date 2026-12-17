@@ -136,18 +136,22 @@ RETURNING
 
 -- name: AppendProjectLog :execrows
 -- Logs a change to a project, if this server is its home and another server
--- follows it. The project's row lock orders the log the way the changes
+-- follows it, or ever did, so a server that follows it again later gets what
+-- it missed. The project's row lock orders the log the way the changes
 -- happened.
 WITH next AS (
         UPDATE  projects
         SET     log_seq = log_seq + 1
         WHERE   id = @project_id
                 AND home_peer_id IS NULL
-                AND EXISTS (
-                        SELECT  1
-                        FROM    project_followers   f
-                        WHERE   f.project_id = @project_id
-                    )
+                AND (
+                    log_seq > 0
+                    OR  EXISTS (
+                            SELECT  1
+                            FROM    project_followers   f
+                            WHERE   f.project_id = @project_id
+                        )
+                )
         RETURNING
             log_seq
     )
@@ -278,8 +282,9 @@ ORDER BY i.number;
 
 -- name: SnapshotComments :many
 SELECT   sqlc.embed(c)
-        ,i.number   AS  issue_number
-        ,s.name     AS  share_name
+        ,i.number       AS  issue_number
+        ,s.name         AS  share_name
+        ,s.object_url   AS  share_object_url
 FROM        comments    c
 INNER JOIN  issues      i   ON  i.id = c.issue_id
 LEFT JOIN   shares      s   ON  s.id = c.share_id
@@ -610,7 +615,8 @@ SET     fetched_at = NOW()
 WHERE   id = @id;
 
 -- name: UnfetchedAttachments :many
--- Attachments a replica has the rows of but not the files, oldest first.
+-- Attachments a replica has the rows of but not the files, oldest first. One
+-- whose download failed waits ten minutes, so it doesn't hold up the rest.
 SELECT   a.*
         ,p.home_peer_id
         ,p.home_url
@@ -618,10 +624,19 @@ FROM        attachments a
 INNER JOIN  projects    p   ON  p.id = a.project_id
 WHERE   a.object_url IS NOT NULL
         AND a.fetched_at IS NULL
+        AND (
+            a.fetch_failed_at IS NULL
+            OR  a.fetch_failed_at < NOW() - INTERVAL '10 minutes'
+        )
         AND p.home_peer_id IS NOT NULL
         AND p.detached_at IS NULL
 ORDER BY a.id
 LIMIT   @max_attachments;
+
+-- name: SetAttachmentFetchFailed :exec
+UPDATE  attachments
+SET     fetch_failed_at = NOW()
+WHERE   id = @id;
 
 -- name: RelinkDescriptions :exec
 -- Points a replica's descriptions at its own copy of an attachment, for text
@@ -856,11 +871,14 @@ FROM    pending_changes
 WHERE   id = @id;
 
 -- name: IssueQueuedChanges :many
--- An issue's waiting and undelivered changes, with who made each. The caller
--- has already found the issue among those it can see.
+-- An issue's waiting and undelivered changes, with who made each, for a
+-- member of its project.
 SELECT   sqlc.embed(pc)
         ,COALESCE(u.display_name, s.name || ' (Guest)')::TEXT   AS  author_name
 FROM        pending_changes pc
+INNER JOIN  memberships     m   ON  m.project_id = pc.project_id
+                                AND m.principal_id = @principal_id
+                                AND m.removed_at IS NULL
 LEFT JOIN   principals      u   ON  u.id = pc.principal_id
 LEFT JOIN   shares          s   ON  s.id = pc.share_id
 WHERE   pc.issue_id = @issue_id
@@ -960,10 +978,13 @@ ON CONFLICT (project_id, peer_id) DO NOTHING;
 
 -- name: ProjectQueuedIssues :many
 -- A project's new issues that wait for its home, or that it never took, with
--- who made each.
+-- who made each, for a member of the project.
 SELECT   sqlc.embed(pc)
         ,u.display_name AS  author_name
 FROM        pending_changes pc
+INNER JOIN  memberships     m   ON  m.project_id = pc.project_id
+                                AND m.principal_id = @principal_id
+                                AND m.removed_at IS NULL
 INNER JOIN  principals      u   ON  u.id = pc.principal_id
 WHERE   pc.project_id = @project_id
         AND pc.kind = 'issue'
@@ -1101,3 +1122,13 @@ UPDATE  shares
 SET     object_url = @base::TEXT || '/federation/shares/' || id
 WHERE   project_id = @project_id
         AND object_url IS NULL;
+
+-- name: LockHomeProject :one
+-- A project this server is the home of, locked so no change logs while it
+-- moves.
+SELECT  *
+FROM    projects
+WHERE   id = @id
+        AND home_peer_id IS NULL
+        AND detached_at IS NULL
+FOR UPDATE;

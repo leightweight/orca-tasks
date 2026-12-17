@@ -1,6 +1,7 @@
 package federation
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -97,6 +98,15 @@ func (f *Federation) AnswerInvite(ctx context.Context, user db.Principal, invite
 	}
 
 	project, err := f.Store.GetProjectByHomeURL(ctx, &invite.ProjectUrl)
+
+	// A copy that stopped following, because its member was removed, missed
+	// what changed since, so a fresh one replaces it.
+	if err == nil && project.DetachedAt != nil {
+		if err = f.Store.DeleteProject(ctx, project.ID); err == nil {
+			err = pgx.ErrNoRows
+		}
+	}
+
 	if errors.Is(err, pgx.ErrNoRows) {
 		project, err = f.startReplica(ctx, peer, invite.ProjectUrl)
 	}
@@ -350,7 +360,7 @@ func (a *applier) principal(ctx context.Context, p *Person) (db.Principal, error
 	}
 
 	username := RemoteUsername(p.Username, p.Host)
-	name := remoteDisplayName(cmpOr(p.Name, p.Username), p.Host)
+	name := remoteDisplayName(cmp.Or(p.Name, p.Username), p.Host)
 
 	if p.Owner == nil {
 		return a.q.UpsertRemoteUser(ctx, db.UpsertRemoteUserParams{Username: username, DisplayName: name, PeerID: &peerID, ActorUrl: &p.ID})
@@ -554,7 +564,7 @@ func (a *applier) history(ctx context.Context, issue db.Issue, h History) error 
 
 	var guest *string
 	if actor == nil {
-		guest = new(cmpOr(h.Guest, "guest"))
+		guest = new(cmp.Or(h.Guest, "guest"))
 	}
 
 	text := func(v *string) *string {
@@ -598,7 +608,7 @@ func (a *applier) comment(ctx context.Context, n *Note) (bool, error) {
 	}
 
 	if author == nil && share == nil {
-		guest = new(cmpOr(n.Guest, "guest"))
+		guest = new(cmp.Or(n.Guest, "guest"))
 	}
 
 	_, err = a.q.ReplicaInsertComment(ctx, db.ReplicaInsertCommentParams{

@@ -27,17 +27,18 @@ type ApiKeyProject struct {
 }
 
 type Attachment struct {
-	ID         int64
-	ProjectID  int64
-	IssueID    int64
-	UploaderID int64
-	Filename   string
-	MimeType   string
-	Size       int64
-	Sha256     []byte
-	CreatedAt  time.Time
-	ObjectUrl  *string
-	FetchedAt  *time.Time
+	ID            int64
+	ProjectID     int64
+	IssueID       int64
+	UploaderID    int64
+	Filename      string
+	MimeType      string
+	Size          int64
+	Sha256        []byte
+	CreatedAt     time.Time
+	ObjectUrl     *string
+	FetchedAt     *time.Time
+	FetchFailedAt *time.Time
 }
 
 type Comment struct {
