@@ -165,7 +165,17 @@ func (f *Federation) deliver(ctx context.Context, follower db.FollowersBehindRow
 			Entries: entries,
 		}
 
+		if follower.MovedFrom != nil {
+			announce.MovedFrom = *follower.MovedFrom
+		}
+
 		err = f.Do(ctx, http.MethodPost, follower.BaseUrl+"/federation/inbox", announce, nil)
+
+		// The follower acts as this project's home too. Its refusal records
+		// the split, which stops the deliveries until it's settled.
+		if f.noticeSplit(ctx, follower.ProjectID, follower.PeerID, err) {
+			return nil
+		}
 
 		// A replica with no members left answers Gone, and stops following.
 		var remote *RemoteError

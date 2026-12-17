@@ -254,17 +254,24 @@ LIMIT   @max_entries;
 
 -- name: FollowersBehind :many
 -- The replicas that haven't received a project's latest changes, for every
--- project or for one.
+-- project or for one, with where the project moved from, if it did. A
+-- project split between two homes sends the other one nothing until the
+-- split is settled.
 SELECT   f.project_id
         ,f.peer_id
         ,f.delivered_seq
         ,pe.base_url
         ,pe.host
+        ,p.moved_from
 FROM        project_followers   f
 INNER JOIN  projects            p   ON  p.id = f.project_id
 INNER JOIN  peers               pe  ON  pe.id = f.peer_id
 WHERE   f.delivered_seq < p.log_seq
         AND pe.removed_at IS NULL
+        AND (
+            p.split_peer_id IS NULL
+            OR  p.split_peer_id != f.peer_id
+        )
         AND (
             sqlc.narg(project_id)::BIGINT IS NULL
             OR  f.project_id = sqlc.narg(project_id)
@@ -1188,3 +1195,31 @@ DELETE
 FROM    projects
 WHERE   home_peer_id IS NOT NULL
         AND starts_with(home_url, @home_url::TEXT || '#replaced-');
+
+-- name: SetProjectSplit :exec
+-- Records that another server acts as this project's home too.
+UPDATE  projects
+SET      split_with     = @split_with
+        ,split_peer_id  = @split_peer_id
+WHERE   id = @id
+        AND home_peer_id IS NULL;
+
+-- name: ClearProjectSplit :exec
+UPDATE  projects
+SET      split_with     = NULL
+        ,split_peer_id  = NULL
+WHERE   id = @id;
+
+-- name: StepDown :exec
+-- Makes the old home's version of a split project a project of its own,
+-- renamed, so its changes stay apart from the version that is the project
+-- now.
+UPDATE  projects
+SET      name           = name || @suffix::TEXT
+        ,log_seq        = 0
+        ,split_with     = NULL
+        ,split_peer_id  = NULL
+        ,moved_from     = NULL
+        ,moved_at_seq   = NULL
+WHERE   id = @id
+        AND home_peer_id IS NULL;

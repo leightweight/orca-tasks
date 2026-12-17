@@ -405,7 +405,7 @@ func (f *Federation) relay(w http.ResponseWriter, r *http.Request) {
 
 	t := f.tunnels.get(r.PathValue("name"))
 	if t == nil {
-		writeJSON(w, http.StatusServiceUnavailable, errorBody{(&ErrLocalOffline{Name: r.PathValue("name")}).Error()})
+		writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: (&ErrLocalOffline{Name: r.PathValue("name")}).Error()})
 		return
 	}
 
@@ -425,7 +425,7 @@ func (f *Federation) relay(w http.ResponseWriter, r *http.Request) {
 
 	res, err := t.send(r.Context(), tunnelRequest{Method: r.Method, URL: f.base() + r.URL.RequestURI(), Header: header, Body: body})
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, errorBody{"the local server didn't answer"})
+		writeJSON(w, http.StatusBadGateway, errorBody{Error: "the local server didn't answer"})
 		return
 	}
 

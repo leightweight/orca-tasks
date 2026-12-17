@@ -206,6 +206,18 @@ func (q *Queries) ClearLocalIdentity(ctx context.Context) error {
 	return err
 }
 
+const clearProjectSplit = `-- name: ClearProjectSplit :exec
+UPDATE  projects
+SET      split_with     = NULL
+        ,split_peer_id  = NULL
+WHERE   id = $1
+`
+
+func (q *Queries) ClearProjectSplit(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, clearProjectSplit, id)
+	return err
+}
+
 const createFederationToken = `-- name: CreateFederationToken :one
 INSERT INTO federation_tokens
     (name
@@ -478,11 +490,16 @@ SELECT   f.project_id
         ,f.delivered_seq
         ,pe.base_url
         ,pe.host
+        ,p.moved_from
 FROM        project_followers   f
 INNER JOIN  projects            p   ON  p.id = f.project_id
 INNER JOIN  peers               pe  ON  pe.id = f.peer_id
 WHERE   f.delivered_seq < p.log_seq
         AND pe.removed_at IS NULL
+        AND (
+            p.split_peer_id IS NULL
+            OR  p.split_peer_id != f.peer_id
+        )
         AND (
             $1::BIGINT IS NULL
             OR  f.project_id = $1
@@ -495,10 +512,13 @@ type FollowersBehindRow struct {
 	DeliveredSeq int64
 	BaseUrl      string
 	Host         string
+	MovedFrom    *string
 }
 
 // The replicas that haven't received a project's latest changes, for every
-// project or for one.
+// project or for one, with where the project moved from, if it did. A
+// project split between two homes sends the other one nothing until the
+// split is settled.
 func (q *Queries) FollowersBehind(ctx context.Context, projectID *int64) ([]FollowersBehindRow, error) {
 	rows, err := q.db.Query(ctx, followersBehind, projectID)
 	if err != nil {
@@ -514,6 +534,7 @@ func (q *Queries) FollowersBehind(ctx context.Context, projectID *int64) ([]Foll
 			&i.DeliveredSeq,
 			&i.BaseUrl,
 			&i.Host,
+			&i.MovedFrom,
 		); err != nil {
 			return nil, err
 		}
@@ -888,7 +909,7 @@ func (q *Queries) GetPrincipalByActor(ctx context.Context, actorUrl *string) (Pr
 }
 
 const getProjectByHomeURL = `-- name: GetProjectByHomeURL :one
-SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq
+SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id
 FROM    projects
 WHERE   home_url = $1
 `
@@ -910,12 +931,14 @@ func (q *Queries) GetProjectByHomeURL(ctx context.Context, homeUrl *string) (Pro
 		&i.Mirror,
 		&i.MovedFrom,
 		&i.MovedAtSeq,
+		&i.SplitWith,
+		&i.SplitPeerID,
 	)
 	return i, err
 }
 
 const getProjectMovedFrom = `-- name: GetProjectMovedFrom :one
-SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq
+SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id
 FROM    projects
 WHERE   moved_from = $1
         AND home_peer_id IS NULL
@@ -939,6 +962,8 @@ func (q *Queries) GetProjectMovedFrom(ctx context.Context, movedFrom *string) (P
 		&i.Mirror,
 		&i.MovedFrom,
 		&i.MovedAtSeq,
+		&i.SplitWith,
+		&i.SplitPeerID,
 	)
 	return i, err
 }
@@ -1217,7 +1242,7 @@ VALUES
     ,$4
     ,$5)
 RETURNING
-    id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq
+    id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id
 `
 
 type InsertReplicaParams struct {
@@ -1251,6 +1276,8 @@ func (q *Queries) InsertReplica(ctx context.Context, arg InsertReplicaParams) (P
 		&i.Mirror,
 		&i.MovedFrom,
 		&i.MovedAtSeq,
+		&i.SplitWith,
+		&i.SplitPeerID,
 	)
 	return i, err
 }
@@ -1563,7 +1590,7 @@ func (q *Queries) LockFederationToken(ctx context.Context, codeHash []byte) (Fed
 }
 
 const lockHomeProject = `-- name: LockHomeProject :one
-SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq
+SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id
 FROM    projects
 WHERE   id = $1
         AND home_peer_id IS NULL
@@ -1590,12 +1617,14 @@ func (q *Queries) LockHomeProject(ctx context.Context, id int64) (Project, error
 		&i.Mirror,
 		&i.MovedFrom,
 		&i.MovedAtSeq,
+		&i.SplitWith,
+		&i.SplitPeerID,
 	)
 	return i, err
 }
 
 const lockReplica = `-- name: LockReplica :one
-SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq
+SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id
 FROM    projects
 WHERE   id = $1
 FOR UPDATE
@@ -1619,6 +1648,8 @@ func (q *Queries) LockReplica(ctx context.Context, id int64) (Project, error) {
 		&i.Mirror,
 		&i.MovedFrom,
 		&i.MovedAtSeq,
+		&i.SplitWith,
+		&i.SplitPeerID,
 	)
 	return i, err
 }
@@ -2838,6 +2869,26 @@ func (q *Queries) SetProjectMirror(ctx context.Context, arg SetProjectMirrorPara
 	return err
 }
 
+const setProjectSplit = `-- name: SetProjectSplit :exec
+UPDATE  projects
+SET      split_with     = $1
+        ,split_peer_id  = $2
+WHERE   id = $3
+        AND home_peer_id IS NULL
+`
+
+type SetProjectSplitParams struct {
+	SplitWith   *string
+	SplitPeerID *int64
+	ID          int64
+}
+
+// Records that another server acts as this project's home too.
+func (q *Queries) SetProjectSplit(ctx context.Context, arg SetProjectSplitParams) error {
+	_, err := q.db.Exec(ctx, setProjectSplit, arg.SplitWith, arg.SplitPeerID, arg.ID)
+	return err
+}
+
 const setReplicaHomeURL = `-- name: SetReplicaHomeURL :exec
 UPDATE  projects
 SET     home_url = $1
@@ -3150,6 +3201,31 @@ func (q *Queries) SnapshotShares(ctx context.Context, projectID int64) ([]Snapsh
 		return nil, err
 	}
 	return items, nil
+}
+
+const stepDown = `-- name: StepDown :exec
+UPDATE  projects
+SET      name           = name || $1::TEXT
+        ,log_seq        = 0
+        ,split_with     = NULL
+        ,split_peer_id  = NULL
+        ,moved_from     = NULL
+        ,moved_at_seq   = NULL
+WHERE   id = $2
+        AND home_peer_id IS NULL
+`
+
+type StepDownParams struct {
+	Suffix string
+	ID     int64
+}
+
+// Makes the old home's version of a split project a project of its own,
+// renamed, so its changes stay apart from the version that is the project
+// now.
+func (q *Queries) StepDown(ctx context.Context, arg StepDownParams) error {
+	_, err := q.db.Exec(ctx, stepDown, arg.Suffix, arg.ID)
+	return err
 }
 
 const touchPeer = `-- name: TouchPeer :exec

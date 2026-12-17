@@ -123,7 +123,7 @@ func (f *Federation) enabledFor(w http.ResponseWriter, r *http.Request) bool {
 	}
 
 	if !enabled {
-		writeJSON(w, http.StatusNotFound, errorBody{ErrDisabled.Error()})
+		writeJSON(w, http.StatusNotFound, errorBody{Error: ErrDisabled.Error()})
 		return false
 	}
 
@@ -132,7 +132,20 @@ func (f *Federation) enabledFor(w http.ResponseWriter, r *http.Request) bool {
 
 type errorBody struct {
 	Error string `json:"error"`
+
+	// SplitWith is, for a project with two homes, this server's project, so
+	// the other home can record the split.
+	SplitWith string `json:"splitWith,omitempty"`
 }
+
+// splitError refuses a change from the other home of a project with two
+// homes, naming this server's project.
+type splitError struct {
+	message string
+	project string
+}
+
+func (e *splitError) Error() string { return e.message }
 
 // clientError is an error the caller caused, with the status to answer with.
 type clientError struct {
@@ -149,18 +162,23 @@ func forbidden(message string) error { return &clientError{http.StatusForbidden,
 var errNotFound = &clientError{http.StatusNotFound, "not found"}
 
 func (f *Federation) fail(w http.ResponseWriter, r *http.Request, err error) {
-	var ce *clientError
+	var (
+		ce    *clientError
+		split *splitError
+	)
 
 	switch {
+	case errors.As(err, &split):
+		writeJSON(w, http.StatusConflict, errorBody{Error: split.message, SplitWith: split.project})
 	case errors.As(err, &ce):
-		writeJSON(w, ce.status, errorBody{ce.message})
+		writeJSON(w, ce.status, errorBody{Error: ce.message})
 	case errors.Is(err, pgx.ErrNoRows):
-		writeJSON(w, http.StatusNotFound, errorBody{"not found"})
+		writeJSON(w, http.StatusNotFound, errorBody{Error: "not found"})
 	case errors.Is(err, ErrUnknownPeer), errors.Is(err, ErrBadSignature):
-		writeJSON(w, http.StatusUnauthorized, errorBody{err.Error()})
+		writeJSON(w, http.StatusUnauthorized, errorBody{Error: err.Error()})
 	default:
 		f.Log.Error("federation request failed", "method", r.Method, "path", r.URL.Path, "error", err)
-		writeJSON(w, http.StatusInternalServerError, errorBody{"the server failed to handle the request"})
+		writeJSON(w, http.StatusInternalServerError, errorBody{Error: "the server failed to handle the request"})
 	}
 }
 

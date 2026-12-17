@@ -75,6 +75,9 @@ CREATE INDEX principals_peer ON principals(peer_id) WHERE peer_id IS NOT NULL;
 -- asked its public server to keep, whether or not anyone there is a member.
 -- A project that moved here keeps its URL at the old home and the change it
 -- took over at, so the old home can ask again if it never heard the answer.
+-- A move whose answer was lost, after which the old home took changes, leaves
+-- the project with two homes; each then knows the other's project as
+-- split_with, until the old home's administrators settle it.
 ALTER TABLE projects
      ADD COLUMN home_peer_id    BIGINT
                                 REFERENCES peers (id)
@@ -92,8 +95,12 @@ ALTER TABLE projects
     ,ADD COLUMN moved_from      TEXT
                                 UNIQUE
     ,ADD COLUMN moved_at_seq    BIGINT
+    ,ADD COLUMN split_with      TEXT
+    ,ADD COLUMN split_peer_id   BIGINT
+                                REFERENCES peers (id)
     ,ADD        CHECK ((home_peer_id IS NULL) = (home_url IS NULL))
     ,ADD        CHECK ((moved_from IS NULL) = (moved_at_seq IS NULL))
+    ,ADD        CHECK ((split_with IS NULL) = (split_peer_id IS NULL))
     ,ADD        CHECK ((detached_at IS NULL) = (detached_reason IS NULL));
 
 CREATE INDEX projects_home_peer ON projects(home_peer_id) WHERE home_peer_id IS NOT NULL;

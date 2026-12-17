@@ -39,6 +39,10 @@ type moveDoc struct {
 	To      string `json:"to"`
 	Project string `json:"project,omitempty"`
 	Seq     int64  `json:"seq"`
+
+	// Resync is a split settled in the new home's favor: the replica has
+	// changes the new home doesn't, so it downloads the project again.
+	Resync bool `json:"resync,omitempty"`
 }
 
 // MoveTargets are the servers a project can move to.
@@ -165,6 +169,9 @@ func (f *Federation) MoveProject(ctx context.Context, project db.Project, peerID
 		return q.BecomeReplica(ctx, db.BecomeReplicaParams{ID: project.ID, HomePeerID: &to.ID, HomeUrl: &answer.Result})
 	})
 	if err != nil {
+		// The new home took the project before and the two have split. The
+		// project's row is unlocked now, so the split can be recorded.
+		f.noticeSplit(ctx, project.ID, to.ID, err)
 		return err
 	}
 
@@ -212,7 +219,7 @@ func (f *Federation) receiveMove(ctx context.Context, peer db.Peer, a Activity) 
 
 	project, err := f.Store.GetProjectByHomeURL(ctx, &a.Target)
 	if errors.Is(err, pgx.ErrNoRows) && doc.To == f.base() && under(a.Target, peer.BaseUrl) {
-		return f.repeatedMove(ctx, a.Target, doc)
+		return f.repeatedMove(ctx, peer, a.Target, doc)
 	}
 
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -244,6 +251,10 @@ func (f *Federation) receiveMove(ctx context.Context, peer db.Peer, a Activity) 
 
 	if err != nil {
 		return 0, nil, err
+	}
+
+	if doc.Resync {
+		return f.resync(ctx, project, to, doc.Project)
 	}
 
 	if err := f.Store.BecomeReplica(ctx, db.BecomeReplicaParams{ID: project.ID, HomePeerID: &to.ID, HomeUrl: &doc.Project}); err != nil {
@@ -288,7 +299,7 @@ func (f *Federation) becomeHome(ctx context.Context, project db.Project, doc mov
 // because it never heard the answer and still thinks it is the home. It gets
 // the same answer, so it finishes the move, unless it took changes since,
 // which this server doesn't have.
-func (f *Federation) repeatedMove(ctx context.Context, from string, doc moveDoc) (int, any, error) {
+func (f *Federation) repeatedMove(ctx context.Context, peer db.Peer, from string, doc moveDoc) (int, any, error) {
 	project, err := f.Store.GetProjectMovedFrom(ctx, &from)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil, errNotFound
@@ -299,8 +310,7 @@ func (f *Federation) repeatedMove(ctx context.Context, from string, doc moveDoc)
 	}
 
 	if project.MovedAtSeq == nil || *project.MovedAtSeq != doc.Seq {
-		return 0, nil, &clientError{http.StatusConflict, "this server took the project at an earlier change, and the old home has changed it since; " +
-			"fork one of the copies to keep its changes"}
+		return 0, nil, f.refuseAsNewHome(ctx, project, from, peer)
 	}
 
 	return http.StatusOK, Answer{Type: "Accept", Object: doc.To, Result: f.ProjectActor(project.ID)}, nil

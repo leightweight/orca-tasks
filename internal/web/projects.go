@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/leightweight/orca-tasks/internal/federation"
 	"github.com/leightweight/orca-tasks/internal/jira"
 	"github.com/leightweight/orca-tasks/internal/store"
 	"github.com/leightweight/orca-tasks/internal/store/db"
@@ -137,13 +138,18 @@ func homeHost(p db.Project) string {
 		return ""
 	}
 
-	u, err := url.Parse(*p.HomeUrl)
+	return serverName(*p.HomeUrl)
+}
+
+// serverName is the server a project's URL is on: its host, or for a local
+// server, whose URLs are under its public server's at
+// /federation/local/{name}, its name.
+func serverName(projectURL string) string {
+	u, err := url.Parse(projectURL)
 	if err != nil {
 		return ""
 	}
 
-	// A local server's URLs are under its public server's, at
-	// /federation/local/{name}, and it goes by its name.
 	if rest, ok := strings.CutPrefix(u.Path, "/federation/local/"); ok {
 		name, _, _ := strings.Cut(rest, "/")
 		return name
@@ -187,6 +193,22 @@ func (p projectPage) Admin() bool {
 
 // Home is the host of a replica's home, or empty.
 func (p projectPage) Home() string { return homeHost(p.Project) }
+
+// SplitWith is the other server that acts as this project's home too, or
+// empty.
+func (p projectPage) SplitWith() string {
+	if p.Project.SplitWith == nil {
+		return ""
+	}
+
+	return serverName(*p.Project.SplitWith)
+}
+
+// Stepping is whether this server is the old home of a project with two
+// homes, whose administrators settle it.
+func (p projectPage) Stepping() bool {
+	return p.Project.SplitWith != nil && p.Project.MovedFrom == nil
+}
 
 // project sends a project's address to its tasks.
 func (w *Web) project(rw http.ResponseWriter, r *http.Request) {
@@ -579,6 +601,40 @@ func (w *Web) moveProject(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	w.redirect(rw, r, back, project.Name+" moved to "+peer.Host+", and this server keeps a copy.")
+}
+
+func (w *Web) confirmKeepOther(rw http.ResponseWriter, r *http.Request) {
+	row, ok := w.adminMembership(rw, r)
+	if !ok || row.Project.SplitWith == nil {
+		w.notFound(rw, r)
+		return
+	}
+
+	other := serverName(*row.Project.SplitWith)
+
+	w.confirm(rw, r, "Keep "+other+"'s version of "+row.Project.Name+"?", confirmPage{
+		Detail: other + " is the project's home from now on, and this server downloads its version and follows it, as do the servers that followed this one. " +
+			"This server's version, with the changes made here since the move, stays as a separate project here, named " +
+			row.Project.Name + federation.SplitSuffix + ".",
+		Button: "Keep " + other + "'s version",
+		Cancel: "/projects/" + row.Membership.Key + "/settings",
+	})
+}
+
+func (w *Web) keepOther(rw http.ResponseWriter, r *http.Request) {
+	row, ok := w.adminMembership(rw, r)
+	if !ok {
+		return
+	}
+
+	back := "/projects/" + row.Membership.Key + "/settings"
+
+	if err := w.Federation.KeepOtherVersion(r.Context(), row.Project); err != nil {
+		w.redirectError(rw, r, back, text.Capitalize(err.Error())+".")
+		return
+	}
+
+	w.redirect(rw, r, "/projects", "This server follows the project's home again. Its own version is "+row.Project.Name+federation.SplitSuffix+".")
 }
 
 func (w *Web) confirmFork(rw http.ResponseWriter, r *http.Request) {

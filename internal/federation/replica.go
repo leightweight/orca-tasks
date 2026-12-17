@@ -132,8 +132,14 @@ func (f *Federation) AnswerInvite(ctx context.Context, user db.Principal, invite
 		return db.Project{}, err
 	}
 
-	// The fresh copy is in place, so the old one goes, with any a crash left
-	// set aside before.
+	// The fresh copy is in place, so it takes the old one's keys, and the
+	// old one goes, with any a crash left set aside before.
+	if stale != nil {
+		if err := f.Store.SwapKeys(ctx, stale.ID, project.ID); err != nil {
+			f.Log.Warn("keeping a project's keys for a fresh copy", "project", project.ID, "error", err)
+		}
+	}
+
 	if err := f.Store.DeleteReplacedCopies(ctx, invite.ProjectUrl); err != nil {
 		f.Log.Warn("deleting replaced copies of a project", "project", project.ID, "error", err)
 	}
@@ -304,12 +310,12 @@ func (f *Federation) receiveAnnounce(ctx context.Context, peer db.Peer, a Activi
 	project, err := f.Store.GetProjectByHomeURL(ctx, &a.Target)
 
 	// The project moved here, but its old home never heard and still takes
-	// changes. Refusing them, rather than answering Gone, keeps them
-	// undelivered there instead of marked sent and lost.
-	if errors.Is(err, pgx.ErrNoRows) && under(a.Target, peer.BaseUrl) {
-		if _, movedErr := f.Store.GetProjectMovedFrom(ctx, &a.Target); movedErr == nil {
-			return 0, nil, &clientError{http.StatusConflict, "this project moved to this server, which is its home now; " +
-				"move it again from its old home to finish, or fork the old home's copy to keep its changes"}
+	// changes, or it moved from here to the server sending these, and this
+	// server never heard. Refusing them, rather than answering Gone, keeps
+	// them undelivered instead of marked sent and lost.
+	if errors.Is(err, pgx.ErrNoRows) {
+		if refusal := f.splitRefusal(ctx, peer, a); refusal != nil {
+			return 0, nil, refusal
 		}
 	}
 
@@ -337,6 +343,24 @@ func (f *Federation) receiveAnnounce(ctx context.Context, peer db.Peer, a Activi
 	f.homeBack(ctx, peer)
 
 	return http.StatusOK, nil, nil
+}
+
+// splitRefusal is the refusal for an announcement about a project with two
+// homes, of which this server is one, or nil.
+func (f *Federation) splitRefusal(ctx context.Context, peer db.Peer, a Activity) error {
+	if under(a.Target, peer.BaseUrl) {
+		if moved, err := f.Store.GetProjectMovedFrom(ctx, &a.Target); err == nil {
+			return f.refuseAsNewHome(ctx, moved, a.Target, peer)
+		}
+	}
+
+	if a.MovedFrom != "" && under(a.Target, peer.BaseUrl) {
+		if own, err := f.localProject(ctx, a.MovedFrom); err == nil && own.HomePeerID == nil {
+			return f.refuseAsOldHome(ctx, own, a.Target, peer)
+		}
+	}
+
+	return nil
 }
 
 // receiveDelete is the home telling a replica it deleted the project. The

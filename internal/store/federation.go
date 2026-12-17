@@ -403,3 +403,55 @@ func (s *Store) ForkProject(ctx context.Context, projectID, userID int64) error 
 		return setRole(ctx, q, projectID, userID, RoleAdmin)
 	})
 }
+
+// SwapKeys gives this server's users the keys they had for one project in
+// another, and the other's keys in the first: when a fresh copy replaces an
+// old one, or a project's two versions trade places, the version that is
+// the project keeps the keys people and Orca's worktrees know it by.
+func (s *Store) SwapKeys(ctx context.Context, fromID, toID int64) error {
+	return s.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		from, err := q.ListMembers(ctx, fromID)
+		if err != nil {
+			return err
+		}
+
+		for _, row := range from {
+			user := row.Principal
+			if user.PeerID != nil {
+				continue
+			}
+
+			to, err := q.GetMembership(ctx, db.GetMembershipParams{ProjectID: toID, PrincipalID: user.ID})
+			if errors.Is(err, pgx.ErrNoRows) || (err == nil && (to.RemovedAt != nil || to.Key == row.Membership.Key)) {
+				continue
+			}
+
+			if err != nil {
+				return err
+			}
+
+			// A user's active keys are unique, so one steps aside first.
+			taken, err := q.ActiveKeys(ctx, user.ID)
+			if err != nil {
+				return err
+			}
+
+			for _, step := range []struct {
+				project int64
+				key     string
+			}{{toID, freeKey(taken, "MOVING")}, {fromID, to.Key}, {toID, row.Membership.Key}} {
+				if _, err := q.SetMembershipKey(ctx, db.SetMembershipKeyParams{ProjectID: step.project, UserID: user.ID, Key: step.key}); err != nil {
+					return err
+				}
+			}
+
+			for _, project := range []int64{fromID, toID} {
+				if err := q.SyncAgentMemberships(ctx, db.SyncAgentMembershipsParams{UserID: user.ID, ProjectID: &project}); err != nil {
+					return err
+				}
+			}
+		}
+
+		return nil
+	})
+}

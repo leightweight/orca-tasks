@@ -198,7 +198,7 @@ func (f *Federation) serveProjectAttachment(w http.ResponseWriter, r *http.Reque
 func (f *Federation) sendFile(w http.ResponseWriter, a db.Attachment) {
 	file, err := f.Files.Open(a.ID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, errorBody{"not found"})
+		writeJSON(w, http.StatusNotFound, errorBody{Error: "not found"})
 		return
 	}
 	defer func() { _ = file.Close() }()

@@ -150,8 +150,10 @@ type Activity struct {
 	Inviter *Person     `json:"inviter,omitempty"`
 	Role    string      `json:"role,omitempty"`
 
-	// For an Announce.
-	Entries []Entry `json:"entries,omitempty"`
+	// For an Announce. MovedFrom is the project's URL at its old home, if it
+	// moved here, so an old home that never heard can tell.
+	Entries   []Entry `json:"entries,omitempty"`
+	MovedFrom string  `json:"movedFrom,omitempty"`
 }
 
 // Edit is the object of an Update: the issue's number and the fields that

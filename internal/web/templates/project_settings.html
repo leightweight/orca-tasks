@@ -18,6 +18,17 @@
 </section>
 {{end}}
 {{else if .Data.Admin}}
+{{with .Data.SplitWith}}
+<section class="card danger-zone">
+  <h2>Two homes</h2>
+  {{if $.Data.Stepping}}
+  <p>This project moved to <code>{{.}}</code>, but this server never heard the move finish, and both servers have changed the project since. Keep <code>{{.}}</code>'s version: it becomes the project's home again for everyone, and this server's version, with the changes made here since, stays as a separate project here.</p>
+  <a class="button" href="/projects/{{$.Data.Membership.Key}}/split">Keep {{.}}'s version</a>
+  {{else}}
+  <p>This project moved here, but <code>{{.}}</code>, its old home, never heard the move finish, and has changed the project since. Its administrators settle this from the project's settings there, by keeping this server's version. Until then, the two servers don't send each other changes to it.</p>
+  {{end}}
+</section>
+{{end}}
 <section class="card">
   <h2>Name</h2>
   <form method="post" action="/projects/{{.Data.Membership.Key}}/rename" class="inline">

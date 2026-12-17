@@ -205,6 +205,8 @@ type Project struct {
 	Mirror         bool
 	MovedFrom      *string
 	MovedAtSeq     *int64
+	SplitWith      *string
+	SplitPeerID    *int64
 }
 
 type ProjectFollower struct {

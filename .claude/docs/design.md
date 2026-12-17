@@ -471,8 +471,16 @@ The old home keeps the project locked from that check until it is a copy, so no 
 It delivers before taking the lock, and again for at most five seconds if something changed meanwhile, so writes don't wait long.
 The move carries on if the person who asked for it leaves, for up to a minute, so the two servers can't both end up the project's home.
 The new home remembers the project's URL at the old home and the change it took over at, and answers the old home asking again the same way, so an old home that never heard the answer finishes the move by trying again.
-If the old home took changes since, the new home refuses, since the two have diverged, and forking one of them keeps its changes.
-Meanwhile the new home refuses the changes the old home tries to send it, rather than answering that it has no such project, so the old home keeps them as undelivered instead of losing them.
+If the old home took changes since, the project has two homes.
+Each refuses the changes the other sends, rather than answering that it has no such project, so neither counts them as delivered and loses them, and the refusal names the refusing server's project, so each records the split and stops sending to the other.
+The new home finds the old home's changes by the URL it moved from, and the old home finds the new home's by the URL the new home's announcements say the project moved from.
+The old home's settings show the split with "Keep {new home}'s version", and the new home's say its administrators settle it there.
+Keeping the new home's version downloads it, so a failure changes nothing, then makes the old home's version a separate project, named with " (this server's copy)", with its own people and its changes since the move.
+The new home's version takes the keys this server's people knew the project by, and the separate project takes new ones.
+The servers that followed the old home download the new home's version fresh, since they have the old home's changes, which the new home's log doesn't, and keep their keys too.
+The new home stops noting the split when the old home downloads its version.
+
+A fresh copy that replaces an old one, when someone rejoins a project, keeps the old copy's keys the same way.
 The new home's copy becomes the project: it numbers new tasks after the highest it has, follows every server with members, the old home included, and marks any changes it was holding for the old home as not delivered.
 The old home then becomes a copy of the new one, and tells the other copies, which follow the new home if they trust it and otherwise keep their copies read-only.
 Comments, attachments, and shares keep the URLs they had, which name them on every server, and the new home finds them by those URLs.

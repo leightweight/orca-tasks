@@ -1503,7 +1503,7 @@ func TestRetryingAMoveWhoseAnswerWasLost(t *testing.T) {
 func TestAnOldHomesChangesAfterALostMoveAreRefusedNotLost(t *testing.T) {
 	t.Parallel()
 
-	a, b, aliceA, _ := sharedProject(t)
+	a, b, aliceA, aliceB := sharedProject(t)
 
 	aliceA.expectRedirect(aliceA.post("/projects/OPS/members/"+url.PathEscape("alice@"+b.host())+"/role", url.Values{"role": {"admin"}}), "/projects/OPS/members")
 	a.app.Federation.Deliver(testutil.Context(t))
@@ -1534,10 +1534,99 @@ func TestAnOldHomesChangesAfterALostMoveAreRefusedNotLost(t *testing.T) {
 		t.Errorf("b's refusal counted as delivered: lagging %v, %v", lagging, err)
 	}
 
-	// Retrying the move now refuses too, and says the copies split.
-	aliceA.expectRedirect(aliceA.post(move, nil), "/projects/OPS/settings")
+	// Both servers know the project has two homes now, and a's
+	// administrator settles it by keeping b's version.
+	if page := aliceB.get("/projects/OPS/settings").body; !strings.Contains(page, "Two homes") || strings.Contains(page, "/projects/OPS/split") {
+		t.Errorf("b doesn't note the split: %.3000s", mainOf(page))
+	}
 
-	if page := aliceA.get("/projects/OPS/settings").body; !strings.Contains(page, "fork one of the copies") || !strings.Contains(page, "Delete project") {
-		t.Errorf("retrying after the copies split didn't refuse: %.3000s", mainOf(page))
+	page := aliceA.get("/projects/OPS/settings").body
+	if !strings.Contains(page, "Two homes") || !strings.Contains(page, `href="/projects/OPS/split"`) {
+		t.Fatalf("a doesn't offer to settle the split: %.3000s", mainOf(page))
+	}
+
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/split", nil), "/projects")
+
+	// a follows b's version now, and keeps its own as a separate project.
+	projects := aliceA.get("/projects").body
+	if !strings.Contains(projects, "Operations (this server&#39;s copy)") || !strings.Contains(projects, ">"+b.host()+"</span>") {
+		t.Fatalf("a's projects after settling: %.3000s", mainOf(projects))
+	}
+
+	// b's version keeps the key a's people knew the project by, and a's own
+	// version takes a new one.
+	if page := aliceA.get("/browse/OPS2-1").body; !strings.Contains(page, "Only on a.") {
+		t.Errorf("a's own version lost its change: %.3000s", mainOf(page))
+	}
+
+	if page := aliceB.get("/projects/OPS/settings").body; strings.Contains(page, "Two homes") {
+		t.Errorf("b still notes the split after a settled it: %.3000s", mainOf(page))
+	}
+
+	aliceB.expectRedirect(aliceB.post("/browse/OPS-1/comments", url.Values{"body": {"From b, after settling."}}), "/browse/OPS-1#comment-")
+	b.app.Federation.Deliver(testutil.Context(t))
+
+	if page := aliceA.get("/browse/OPS-1").body; !strings.Contains(page, "From b, after settling.") || strings.Contains(page, "Only on a.") {
+		t.Errorf("a's copy of b's version: %.3000s", mainOf(page))
+	}
+}
+
+func TestSettlingASplitResyncsTheOldHomesFollowers(t *testing.T) {
+	t.Parallel()
+
+	a, b, c := newSite(t), newSite(t), newSite(t)
+	aliceA, _ := signUp(t, a)
+	aliceB, _ := signUp(t, b)
+	aliceC, _ := signUp(t, c)
+
+	federate(t, map[*site]*browser{a: aliceA, b: aliceB, c: aliceC})
+
+	aliceA.expectRedirect(aliceA.post("/projects", url.Values{"key": {"OPS"}, "name": {"Operations"}}), "/projects/OPS/tasks")
+	createIssue(t, a, "Rotate the keys", "To Do", nil)
+
+	for _, join := range []struct {
+		site *site
+		who  *browser
+		role string
+	}{{b, aliceB, "admin"}, {c, aliceC, "member"}} {
+		invite := url.Values{"username": {"alice@" + join.site.host()}, "role": {join.role}}
+		aliceA.expectRedirect(aliceA.post("/projects/OPS/members", invite), "/projects/OPS/members")
+		accept := find(t, regexpFor(`action="(/invitations/\d+/accept)"`), join.who.get("/projects").body)
+		join.who.expectRedirect(join.who.post(accept, nil), "/projects/OPS/tasks")
+	}
+
+	a.app.Federation.Deliver(testutil.Context(t))
+
+	// The move to b loses its answer, and a takes a change that reaches c.
+	move := find(t, regexpFor(`href="(/projects/OPS/move/\d+)"`), aliceA.get("/projects/OPS/settings").body)
+	transport := a.app.Federation.Client.Transport
+	a.app.Federation.Client.Transport = lostAnswer{next: transport}
+	aliceA.expectRedirect(aliceA.post(move, nil), "/projects/OPS/settings")
+	a.app.Federation.Client.Transport = transport
+
+	aliceA.expectRedirect(aliceA.post("/browse/OPS-1/comments", url.Values{"body": {"Only on a."}}), "/browse/OPS-1#comment-")
+	a.app.Federation.Deliver(testutil.Context(t))
+
+	if page := aliceC.get("/browse/OPS-1").body; !strings.Contains(page, "Only on a.") {
+		t.Fatalf("c didn't get a's change after the split: %.3000s", mainOf(page))
+	}
+
+	// Settling it in b's favor has c download b's version.
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/split", nil), "/projects")
+
+	// c downloads b's version in the background, and it ends up under the
+	// key c's people knew the project by, without a's change.
+	eventually(t, "c to follow b's version under its old key", func() bool {
+		projects := aliceC.get("/projects").body
+		page := aliceC.get("/browse/OPS-1").body
+
+		return strings.Contains(projects, ">"+b.host()+"</span>") && !strings.Contains(projects, ">"+a.host()+"</span>") &&
+			strings.Contains(page, "Rotate the keys") && !strings.Contains(page, "Only on a.")
+	})
+
+	aliceC.expectRedirect(aliceC.post("/browse/OPS-1/comments", url.Values{"body": {"From c."}}), "/browse/OPS-1#comment-")
+
+	if page := aliceB.get("/browse/OPS-1").body; !strings.Contains(page, "From c.") {
+		t.Errorf("b doesn't have c's comment: %.3000s", mainOf(page))
 	}
 }

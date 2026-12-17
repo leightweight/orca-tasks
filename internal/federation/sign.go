@@ -85,7 +85,10 @@ func (f *Federation) Do(ctx context.Context, method, target string, body, out an
 	}
 
 	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return &RemoteError{Status: res.StatusCode, Message: remoteMessage(data)}
+		var body errorBody
+		_ = json.Unmarshal(data, &body)
+
+		return &RemoteError{Status: res.StatusCode, Message: remoteMessage(data), SplitWith: body.SplitWith}
 	}
 
 	if out == nil || len(data) == 0 {
@@ -99,6 +102,10 @@ func (f *Federation) Do(ctx context.Context, method, target string, body, out an
 type RemoteError struct {
 	Status  int
 	Message string
+
+	// SplitWith is the other server's project, when it refused because the
+	// project has two homes.
+	SplitWith string
 }
 
 func (e *RemoteError) Error() string {

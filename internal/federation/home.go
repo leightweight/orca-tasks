@@ -178,6 +178,14 @@ func (f *Federation) snapshot(r *http.Request, peer db.Peer, _ []byte) (int, any
 		return 0, nil, err
 	}
 
+	// The other home of a split project downloading it is settling the
+	// split in this server's favor.
+	if project.SplitPeerID != nil && *project.SplitPeerID == peer.ID {
+		if err := f.Store.ClearProjectSplit(ctx, project.ID); err != nil {
+			return 0, nil, err
+		}
+	}
+
 	var snap Snapshot
 
 	// Repeatable read gives one consistent picture of the project at the
