@@ -263,7 +263,7 @@ func (p *people) person(ctx context.Context, membership *int64) (*Person, error)
 // that server's host.
 func (f *Federation) personOf(p db.Principal) *Person {
 	if p.ActorUrl == nil {
-		return &Person{ID: f.UserActor(p.Username), Username: p.Username, Host: f.host, Name: p.DisplayName}
+		return &Person{ID: f.UserActor(p.Username), Username: p.Username, Host: f.Host(), Name: p.DisplayName}
 	}
 
 	name, host := splitRemote(p.Username)
@@ -289,7 +289,7 @@ func (f *Federation) commentURL(id int64, objectURL *string) string {
 		return *objectURL
 	}
 
-	return f.BaseURL + "/federation/comments/" + strconv.FormatInt(id, 10)
+	return f.base() + "/federation/comments/" + strconv.FormatInt(id, 10)
 }
 
 // attachmentURL is the object URL of an attachment.
@@ -298,7 +298,7 @@ func (f *Federation) attachmentURL(id int64, objectURL *string) string {
 		return *objectURL
 	}
 
-	return f.BaseURL + "/federation/attachments/" + strconv.FormatInt(id, 10)
+	return f.base() + "/federation/attachments/" + strconv.FormatInt(id, 10)
 }
 
 // ticket turns a logged issue state into a Ticket.
@@ -336,7 +336,7 @@ func (f *Federation) qualifyAssignee(h store.HistoryEntry) store.HistoryEntry {
 			return v
 		}
 
-		return new(RemoteUsername(*v, f.host))
+		return new(RemoteUsername(*v, f.Host()))
 	}
 
 	h.Old, h.New = qualify(h.Old), qualify(h.New)
@@ -351,7 +351,7 @@ func (f *Federation) localizeAssignee(field string, v *string) *string {
 		return v
 	}
 
-	if name, host := splitRemote(*v); strings.EqualFold(host, f.host) {
+	if name, host := splitRemote(*v); strings.EqualFold(host, f.Host()) {
 		return &name
 	}
 

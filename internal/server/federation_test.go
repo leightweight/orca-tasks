@@ -1,13 +1,16 @@
 package server_test
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leightweight/orca-tasks/internal/federation"
+	"github.com/leightweight/orca-tasks/internal/server"
 	"github.com/leightweight/orca-tasks/internal/testutil"
 )
 
@@ -300,5 +303,186 @@ func TestAttachmentsTravelBetweenServers(t *testing.T) {
 
 	if page := aliceA.get("/browse/OPS-1").body; !strings.Contains(page, `href="`+a.url+homeNotes+`"`) {
 		t.Errorf("the home's comment doesn't link to the home's copy %s: %.3000s", homeNotes, page)
+	}
+}
+
+// connectLocal has a site administrator on host make a host token named
+// name, and the local server's administrator use it. It starts the local
+// server's federation loop, which opens the connection, and waits until the
+// host sees it.
+func connectLocal(t *testing.T, host, local *site, hostAdmin, localAdmin *browser, name string) {
+	t.Helper()
+
+	page := hostAdmin.post("/admin/federation/hosting", url.Values{"name": {name}}).body
+	token := find(t, regexpFor(`value="(`+federation.HostInvitePrefix+`[^"]+)"`), page)
+
+	localAdmin.expectRedirect(localAdmin.post("/admin/federation/connect", url.Values{"token": {token}}), "/admin/federation")
+
+	if page := localAdmin.get("/admin/federation").body; !strings.Contains(page, "<code>"+host.url+"</code>") {
+		t.Fatalf("the local server doesn't name its public server: %.3000s", page)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	go local.app.Federation.Run(ctx)
+
+	deadline := testutil.Context(t)
+
+	for !host.app.Federation.Connected(name) {
+		select {
+		case <-deadline.Done():
+			t.Fatalf("%s never connected", name)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func TestALocalServerJoinsAProjectThroughItsPublicServer(t *testing.T) {
+	t.Parallel()
+
+	a := newSite(t)
+	laptop := newSiteWith(t, func(cfg *server.Config) { cfg.Socket = "/nonexistent/agent.sock" })
+	aliceA, _ := signUp(t, a)
+	alice, _ := signUp(t, laptop)
+
+	aliceA.expectRedirect(aliceA.post("/admin/federation/enable", nil), "/admin/federation")
+
+	// A local server can't approve other servers, since none can reach it.
+	if page := alice.get("/admin/federation").body; strings.Contains(page, `action="/admin/federation/peers"`) {
+		t.Errorf("a local server offers to approve servers: %.3000s", page)
+	}
+
+	connectLocal(t, a, laptop, aliceA, alice, "dans-laptop")
+
+	if page := aliceA.get("/admin/federation").body; !strings.Contains(page, "connected") {
+		t.Errorf("the public server doesn't show the local server as connected: %.3000s", page)
+	}
+
+	// The public server invites the laptop's user like anyone else's.
+	aliceA.expectRedirect(aliceA.post("/projects", url.Values{"key": {"OPS"}, "name": {"Operations"}}), "/projects/OPS/tasks")
+	createIssue(t, a, "Rotate the keys", "To Do", nil)
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/members", url.Values{"username": {"alice@dans-laptop"}}), "/projects/OPS/members")
+
+	accept := find(t, regexpFor(`action="(/invitations/\d+/accept)"`), alice.get("/projects").body)
+	alice.expectRedirect(alice.post(accept, nil), "/projects/OPS/tasks")
+
+	if page := alice.get("/browse/OPS-1").body; !strings.Contains(page, "Rotate the keys") {
+		t.Fatalf("the laptop doesn't have OPS-1: %.2000s", page)
+	}
+
+	// The laptop's comment goes to the public server, and the public server's
+	// reaches the laptop over the connection.
+	alice.expectRedirect(alice.post("/browse/OPS-1/comments", url.Values{"body": {"From the laptop."}}), "/browse/OPS-1#comment-")
+
+	if page := aliceA.get("/browse/OPS-1").body; !strings.Contains(page, "From the laptop.") || !strings.Contains(page, "dans-laptop") {
+		t.Errorf("the public server doesn't show the laptop's comment: %.3000s", page)
+	}
+
+	aliceA.expectRedirect(aliceA.post("/browse/OPS-1/comments", url.Values{"body": {"From the public server."}}), "/browse/OPS-1#comment-")
+	a.app.Federation.Deliver(testutil.Context(t))
+
+	if page := alice.get("/browse/OPS-1").body; !strings.Contains(page, "From the public server.") {
+		t.Errorf("the laptop doesn't show the public server's comment: %.3000s", page)
+	}
+}
+
+func TestAHostTokenWorksOnce(t *testing.T) {
+	t.Parallel()
+
+	a := newSite(t)
+	first := newSiteWith(t, func(cfg *server.Config) { cfg.Socket = "/nonexistent/agent.sock" })
+	second := newSiteWith(t, func(cfg *server.Config) { cfg.Socket = "/nonexistent/agent.sock" })
+	aliceA, _ := signUp(t, a)
+	aliceFirst, _ := signUp(t, first)
+	aliceSecond, _ := signUp(t, second)
+
+	aliceA.expectRedirect(aliceA.post("/admin/federation/enable", nil), "/admin/federation")
+
+	page := aliceA.post("/admin/federation/hosting", url.Values{"name": {"dans-laptop"}}).body
+	token := find(t, regexpFor(`value="(`+federation.HostInvitePrefix+`[^"]+)"`), page)
+
+	aliceFirst.expectRedirect(aliceFirst.post("/admin/federation/connect", url.Values{"token": {token}}), "/admin/federation")
+	aliceSecond.expectRedirect(aliceSecond.post("/admin/federation/connect", url.Values{"token": {token}}), "/admin/federation")
+
+	if page := aliceSecond.get("/admin/federation").body; !strings.Contains(page, "isn&#39;t valid") || strings.Contains(page, "<code>"+a.url+"</code>") {
+		t.Errorf("a used host token connected a second server: %.3000s", page)
+	}
+
+	// The name is taken now, so there's no new token for it.
+	aliceA.expectRedirect(aliceA.post("/admin/federation/hosting", url.Values{"name": {"dans-laptop"}}), "/admin/federation")
+}
+
+func TestALocalServerCanDisconnectAndConnectAgain(t *testing.T) {
+	t.Parallel()
+
+	a := newSite(t)
+	laptop := newSiteWith(t, func(cfg *server.Config) { cfg.Socket = "/nonexistent/agent.sock" })
+	aliceA, _ := signUp(t, a)
+	alice, _ := signUp(t, laptop)
+
+	aliceA.expectRedirect(aliceA.post("/admin/federation/enable", nil), "/admin/federation")
+	connectLocal(t, a, laptop, aliceA, alice, "dans-laptop")
+
+	// Each side removes the other. On the laptop, that disconnects it.
+	removeLink := regexpFor(`href="(/admin/federation/peers/\d+/remove)"`)
+
+	for _, b := range []*browser{aliceA, alice} {
+		b.expectRedirect(b.post(find(t, removeLink, b.get("/admin/federation").body), nil), "/admin/federation")
+	}
+
+	page := alice.get("/admin/federation").body
+	if !strings.Contains(page, `action="/admin/federation/connect"`) || strings.Contains(page, "<code>dans-laptop</code>") {
+		t.Fatalf("the laptop doesn't offer to connect again: %.3000s", page)
+	}
+
+	// A new token connects it again, under the same name.
+	tokens := aliceA.post("/admin/federation/hosting", url.Values{"name": {"dans-laptop"}}).body
+	token := find(t, regexpFor(`value="(`+federation.HostInvitePrefix+`[^"]+)"`), tokens)
+	alice.expectRedirect(alice.post("/admin/federation/connect", url.Values{"token": {token}}), "/admin/federation")
+
+	page = alice.get("/admin/federation").body
+	if !strings.Contains(page, "<code>dans-laptop</code>") || !strings.Contains(page, "/admin/federation/disconnect") {
+		t.Errorf("the laptop didn't connect again: %.3000s", page)
+	}
+
+	// The Disconnect button does the same as removing the public server.
+	alice.expectRedirect(alice.post("/admin/federation/disconnect", nil), "/admin/federation")
+
+	if page = alice.get("/admin/federation").body; !strings.Contains(page, `action="/admin/federation/connect"`) {
+		t.Errorf("the laptop doesn't offer to connect after disconnecting: %.3000s", page)
+	}
+}
+
+func TestAPublicServersUserJoinsALocalServersProject(t *testing.T) {
+	t.Parallel()
+
+	a := newSite(t)
+	laptop := newSiteWith(t, func(cfg *server.Config) { cfg.Socket = "/nonexistent/agent.sock" })
+	aliceA, _ := signUp(t, a)
+	alice, _ := signUp(t, laptop)
+
+	aliceA.expectRedirect(aliceA.post("/admin/federation/enable", nil), "/admin/federation")
+	connectLocal(t, a, laptop, aliceA, alice, "dans-laptop")
+
+	// The laptop is the home, and the public server's user joins through the
+	// connection.
+	alice.expectRedirect(alice.post("/projects", url.Values{"key": {"OPS"}, "name": {"Operations"}}), "/projects/OPS/tasks")
+	createIssue(t, laptop, "Write the runbook", "To Do", nil)
+	alice.expectRedirect(alice.post("/projects/OPS/members", url.Values{"username": {"alice@" + a.host()}}), "/projects/OPS/members")
+
+	accept := find(t, regexpFor(`action="(/invitations/\d+/accept)"`), aliceA.get("/projects").body)
+	aliceA.expectRedirect(aliceA.post(accept, nil), "/projects/OPS/tasks")
+
+	page := aliceA.get("/browse/OPS-1").body
+	if !strings.Contains(page, "Write the runbook") || !strings.Contains(page, "alice@dans-laptop") {
+		t.Fatalf("the public server's copy doesn't have OPS-1 by the laptop's user: %.3000s", page)
+	}
+
+	// A comment on the public server's copy goes to the laptop.
+	aliceA.expectRedirect(aliceA.post("/browse/OPS-1/comments", url.Values{"body": {"Reviewed it."}}), "/browse/OPS-1#comment-")
+
+	if page := alice.get("/browse/OPS-1").body; !strings.Contains(page, "Reviewed it.") {
+		t.Errorf("the laptop doesn't have the public server's comment: %.3000s", page)
 	}
 }

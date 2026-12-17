@@ -106,6 +106,64 @@ func (q *Queries) BumpNextNumber(ctx context.Context, arg BumpNextNumberParams) 
 	return err
 }
 
+const clearLocalIdentity = `-- name: ClearLocalIdentity :exec
+UPDATE  federation
+SET      local_name = NULL
+        ,host_url   = NULL
+        ,enabled    = FALSE
+WHERE   id = 1
+`
+
+// A local server that disconnects from its public server goes back to how it
+// was before it connected, with federation off.
+func (q *Queries) ClearLocalIdentity(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, clearLocalIdentity)
+	return err
+}
+
+const createHostInvite = `-- name: CreateHostInvite :one
+INSERT INTO host_invites
+    (name
+    ,code_hash
+    ,created_by
+    ,expires_at)
+VALUES
+    (LOWER($1)
+    ,$2
+    ,$3
+    ,$4)
+RETURNING
+    id, name, code_hash, created_by, created_at, expires_at, used_at, peer_id
+`
+
+type CreateHostInviteParams struct {
+	Name      string
+	CodeHash  []byte
+	CreatedBy int64
+	ExpiresAt time.Time
+}
+
+func (q *Queries) CreateHostInvite(ctx context.Context, arg CreateHostInviteParams) (HostInvite, error) {
+	row := q.db.QueryRow(ctx, createHostInvite,
+		arg.Name,
+		arg.CodeHash,
+		arg.CreatedBy,
+		arg.ExpiresAt,
+	)
+	var i HostInvite
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.CodeHash,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.UsedAt,
+		&i.PeerID,
+	)
+	return i, err
+}
+
 const deleteAttachmentByObjectURL = `-- name: DeleteAttachmentByObjectURL :exec
 DELETE
 FROM    attachments
@@ -114,6 +172,18 @@ WHERE   object_url = $1
 
 func (q *Queries) DeleteAttachmentByObjectURL(ctx context.Context, objectUrl *string) error {
 	_, err := q.db.Exec(ctx, deleteAttachmentByObjectURL, objectUrl)
+	return err
+}
+
+const deleteHostInvite = `-- name: DeleteHostInvite :exec
+DELETE
+FROM    host_invites
+WHERE   id = $1
+        AND used_at IS NULL
+`
+
+func (q *Queries) DeleteHostInvite(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, deleteHostInvite, id)
 	return err
 }
 
@@ -195,7 +265,7 @@ type FollowersBehindRow struct {
 	ProjectID    int64
 	PeerID       int64
 	DeliveredSeq int64
-	BaseUrl      *string
+	BaseUrl      string
 	Host         string
 }
 
@@ -301,7 +371,7 @@ func (q *Queries) GetCommentByObjectURL(ctx context.Context, objectUrl *string) 
 }
 
 const getFederation = `-- name: GetFederation :one
-SELECT  id, enabled, public_key, private_key, created_at
+SELECT  id, enabled, public_key, private_key, created_at, local_name, host_url
 FROM    federation
 WHERE   id = 1
 `
@@ -315,6 +385,8 @@ func (q *Queries) GetFederation(ctx context.Context) (Federation, error) {
 		&i.PublicKey,
 		&i.PrivateKey,
 		&i.CreatedAt,
+		&i.LocalName,
+		&i.HostUrl,
 	)
 	return i, err
 }
@@ -443,6 +515,30 @@ WHERE   id = $1
 
 func (q *Queries) GetPeer(ctx context.Context, id int64) (Peer, error) {
 	row := q.db.QueryRow(ctx, getPeer, id)
+	var i Peer
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.Host,
+		&i.BaseUrl,
+		&i.PublicKey,
+		&i.CreatedAt,
+		&i.LastContactAt,
+		&i.RemovedAt,
+	)
+	return i, err
+}
+
+const getPeerByBaseURL = `-- name: GetPeerByBaseURL :one
+SELECT  id, kind, host, base_url, public_key, created_at, last_contact_at, removed_at
+FROM    peers
+WHERE   base_url = $1
+        AND removed_at IS NULL
+`
+
+// Only approved peers, so a removed one can't sign requests.
+func (q *Queries) GetPeerByBaseURL(ctx context.Context, baseUrl string) (Peer, error) {
+	row := q.db.QueryRow(ctx, getPeerByBaseURL, baseUrl)
 	var i Peer
 	err := row.Scan(
 		&i.ID,
@@ -680,7 +776,7 @@ RETURNING
 type InsertPeerParams struct {
 	Kind      string
 	Host      string
-	BaseUrl   *string
+	BaseUrl   string
 	PublicKey []byte
 }
 
@@ -811,6 +907,44 @@ func (q *Queries) IssueState(ctx context.Context, id int64) (IssueStateRow, erro
 	return i, err
 }
 
+const listHostInvites = `-- name: ListHostInvites :many
+SELECT  id, name, code_hash, created_by, created_at, expires_at, used_at, peer_id
+FROM    host_invites
+WHERE   used_at IS NULL
+        AND expires_at > NOW()
+ORDER BY created_at DESC
+`
+
+// The codes nobody has used yet, newest first.
+func (q *Queries) ListHostInvites(ctx context.Context) ([]HostInvite, error) {
+	rows, err := q.db.Query(ctx, listHostInvites)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []HostInvite{}
+	for rows.Next() {
+		var i HostInvite
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.CodeHash,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.UsedAt,
+			&i.PeerID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPeers = `-- name: ListPeers :many
 SELECT   p.id, p.kind, p.host, p.base_url, p.public_key, p.created_at, p.last_contact_at, p.removed_at
         ,(
@@ -828,7 +962,7 @@ type ListPeersRow struct {
 	ID            int64
 	Kind          string
 	Host          string
-	BaseUrl       *string
+	BaseUrl       string
 	PublicKey     []byte
 	CreatedAt     time.Time
 	LastContactAt *time.Time
@@ -873,6 +1007,33 @@ LISTEN federation
 func (q *Queries) ListenFederation(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, listenFederation)
 	return err
+}
+
+const lockHostInvite = `-- name: LockHostInvite :one
+SELECT  id, name, code_hash, created_by, created_at, expires_at, used_at, peer_id
+FROM    host_invites
+WHERE   code_hash = $1
+        AND used_at IS NULL
+        AND expires_at > NOW()
+FOR UPDATE
+`
+
+// A code that is unused and unexpired, locked so two redemptions can't both
+// use it.
+func (q *Queries) LockHostInvite(ctx context.Context, codeHash []byte) (HostInvite, error) {
+	row := q.db.QueryRow(ctx, lockHostInvite, codeHash)
+	var i HostInvite
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.CodeHash,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.UsedAt,
+		&i.PeerID,
+	)
+	return i, err
 }
 
 const lockReplica = `-- name: LockReplica :one
@@ -1615,6 +1776,26 @@ func (q *Queries) SetIssueParent(ctx context.Context, arg SetIssueParentParams) 
 	return err
 }
 
+const setLocalIdentity = `-- name: SetLocalIdentity :exec
+UPDATE  federation
+SET      local_name = $1
+        ,host_url   = $2
+        ,enabled    = TRUE
+WHERE   id = 1
+`
+
+type SetLocalIdentityParams struct {
+	LocalName *string
+	HostUrl   *string
+}
+
+// A local server that connected to a public server takes the name the
+// public server gave it, and turns federation on.
+func (q *Queries) SetLocalIdentity(ctx context.Context, arg SetLocalIdentityParams) error {
+	_, err := q.db.Exec(ctx, setLocalIdentity, arg.LocalName, arg.HostUrl)
+	return err
+}
+
 const setLogSeq = `-- name: SetLogSeq :exec
 UPDATE  projects
 SET     log_seq = $1
@@ -2062,4 +2243,21 @@ func (q *Queries) UpsertRemoteUser(ctx context.Context, arg UpsertRemoteUserPara
 		&i.ActorUrl,
 	)
 	return i, err
+}
+
+const useHostInvite = `-- name: UseHostInvite :exec
+UPDATE  host_invites
+SET      used_at    = NOW()
+        ,peer_id    = $1
+WHERE   id = $2
+`
+
+type UseHostInviteParams struct {
+	PeerID *int64
+	ID     int64
+}
+
+func (q *Queries) UseHostInvite(ctx context.Context, arg UseHostInviteParams) error {
+	_, err := q.db.Exec(ctx, useHostInvite, arg.PeerID, arg.ID)
+	return err
 }

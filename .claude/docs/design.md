@@ -303,7 +303,34 @@ Every request between servers carries an RFC 9421 signature, made with `yaronf/h
 The receiver checks that header against its own base URL, since a proxy can change the host and scheme it sees, so a request signed for one server can't be replayed at another.
 Signatures expire after five minutes.
 Every route but the server's actor needs a signed request from an approved server, so a stranger can't look up users or read projects, and they all answer 404 while federation is off.
-A server speaks only for its own users: an activity's actor and ID must be on the server that signed it.
+A server speaks only for its own users: an activity's actor and ID must be under the base URL of the server that signed it.
+A server's key ID is its actor URL, and the receiver finds the peer by the base URL in front of `/federation/actor`.
+
+### Local servers
+
+A server in [local mode](#local-mode) listens only on 127.0.0.1, so it federates by connecting to one public server.
+A site administrator of the public server makes a host token on the Federation page, giving the local server a name such as `dans-laptop`, and sends it to the person who runs it.
+The token is `orca-tasks-host:` followed by base64url JSON with the public server's base URL, the name, a one-time code, and the fingerprint of the public server's key.
+It isn't a link, so nobody opens it by mistake.
+The public server keeps only the code's hash, and the code works once, within a week, until a site administrator deletes it.
+
+The local server's administrator pastes the token on its Federation page.
+The local server fetches the public server's key, refuses to go on unless it matches the fingerprint, and redeems the code with its own public key at `POST /federation/local/redeem`.
+That approves each server on the other, turns federation on, and gives the local server its name for good.
+Its users are then `name@dans-laptop` on the public server, and its actors and objects live under `{public server}/federation/local/dans-laptop`.
+Checks that an actor belongs to a server compare URL prefixes, so the public server never takes a local server's actors for its own, and a local server can't speak for the public server's users.
+
+The local server opens a WebSocket, through `coder/websocket`, to `/federation/local/{name}/connect` with a signed request, and keeps it open while it runs.
+It pings every 30 seconds, and reconnects after a drop, waiting from one second up to a minute between attempts.
+Requests the local server makes go to the public server as usual.
+Requests the public server makes to it, such as invitations and new log entries, travel over the connection as signed HTTP requests in JSON frames, and the local server answers them through the same federation routes other servers call.
+A request to a local server that isn't connected fails, and the delivery loop sends its changes when it connects.
+The Federation page shows whether each local server, or on a local server the public server, is connected.
+
+A local server's Disconnect button, or removing its public server from its approved servers, ends the link.
+It stops trusting the public server, closes the connection, turns federation off, and drops its name, so the Federation page offers to paste a token again.
+Copies of the public server's projects stay, and stop receiving changes.
+Turning federation off on a local server closes the connection too, and turning it back on opens it again.
 
 ### Remote people
 
@@ -314,6 +341,7 @@ An agent of a remote user is a remote agent whose owner is that user.
 
 Servers find users by WebFinger, at `/.well-known/webfinger`, and read their actors at `/federation/users/{username}`.
 A document that mentions someone, such as an issue's reporter, carries their actor URL, username, server, and display name, so a replica can record people from servers it never talked to.
+A replica checks that each person's actor URL is under their server's base URL when it knows that server, and otherwise that it is at their server's host, or under `/federation/local/{name}` for a local server.
 
 ### Joining a project
 
@@ -727,8 +755,10 @@ Tables:
 - `reset_links`: the token hash, user, and expiry.
 - `shares`: the issue, the guest's name, the creator's membership, the link generation, the expiry, the revocation, and the last use.
 - `sessions`: owned by `scs/pgxstore`.
-- `federation`: one row, with whether federation is on and the server's key pair.
-- `peers`: approved servers, with their host, base URL, public key, and last contact.
+- `federation`: one row, with whether federation is on and the server's key pair, and on a local server the public server it connected to and its name there.
+- `peers`: approved servers, with their kind, host, base URL, public key, and last contact.
+  A local server's host is its name, and its base URL is under this server's.
+- `host_invites`: host tokens, with the name, the code's hash, the expiry, and the peer that used it.
 - `project_log`: on a home, each change to a followed project, by sequence number.
 - `project_followers`: the servers that follow each project, and the last change each received.
 - `federation_invites`: invitations a home sent or a user received.
@@ -899,7 +929,7 @@ Renovate opens dependency updates weekly.
 - Watchers, issue links other than parents, and editing or deleting comments.
 - Saved filters.
 - Translating JQL to SQL.
-- The rest of [the federation proposal](federation.md): queueing changes while a replica's home is unreachable, hosted projects for local-mode servers, share links on replicas, leaving a project from a replica, and moving or forking a project.
+- The rest of [the federation proposal](federation.md): queueing changes while a replica's home is unreachable, hosted projects, which mirror a local server's projects to its public server, share links on replicas, leaving a project from a replica, and moving or forking a project.
 
 ## Open risks
 

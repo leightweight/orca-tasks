@@ -21,9 +21,16 @@ const (
 // Run sends each federated project's changes to the servers that follow it,
 // and fetches replicas' attachment files, until the context ends.
 func (f *Federation) Run(ctx context.Context) {
-	wake := make(chan struct{}, 1)
+	go f.listen(ctx, f.wake)
 
-	go f.listen(ctx, wake)
+	// A local server answers its public server's requests through the same
+	// routes other servers call.
+	routes := http.NewServeMux()
+	f.Register(routes)
+
+	go f.keepConnected(ctx, routes)
+
+	defer f.tunnels.closeAll()
 
 	ticker := time.NewTicker(fallbackInterval)
 	defer ticker.Stop()
@@ -36,7 +43,7 @@ func (f *Federation) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-		case <-wake:
+		case <-f.wake:
 		}
 	}
 }
@@ -136,7 +143,7 @@ func (f *Federation) deliver(ctx context.Context, follower db.FollowersBehindRow
 			Entries: entries,
 		}
 
-		err = f.Do(ctx, http.MethodPost, *follower.BaseUrl+"/federation/inbox", announce, nil)
+		err = f.Do(ctx, http.MethodPost, follower.BaseUrl+"/federation/inbox", announce, nil)
 
 		// A replica with no members left answers Gone, and stops following.
 		var remote *RemoteError

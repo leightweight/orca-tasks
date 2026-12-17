@@ -62,6 +62,10 @@ func (f *Federation) Register(mux *http.ServeMux) {
 	signed("GET /federation/projects/{id}/snapshot", f.snapshot)
 	signed("GET /federation/projects/{id}/log", f.log)
 
+	// A local server redeems a host token, then keeps a connection open.
+	mux.HandleFunc("POST /federation/local/redeem", f.redeem)
+	mux.HandleFunc("GET /federation/local/{name}/connect", f.acceptTunnel)
+
 	// Files travel as raw bytes rather than inside an activity.
 	mux.HandleFunc("GET /federation/attachments/{id}", f.serveAttachment)
 	mux.HandleFunc("POST /federation/projects/{id}/attachments", f.receiveAttachment)
@@ -77,7 +81,7 @@ func (f *Federation) inbox(r *http.Request, peer db.Peer, body []byte) (int, any
 	}
 
 	// A server speaks only for its own users and projects.
-	if peer.BaseUrl == nil || !sameServer(a.Actor, *peer.BaseUrl) || !sameServer(a.ID, *peer.BaseUrl) {
+	if !under(a.Actor, peer.BaseUrl) || !under(a.ID, peer.BaseUrl) {
 		return 0, nil, forbidden("an activity's actor must be on the server that sends it")
 	}
 
@@ -89,7 +93,7 @@ func (f *Federation) inbox(r *http.Request, peer db.Peer, body []byte) (int, any
 	case "Announce":
 		return f.receiveAnnounce(ctx, peer, a)
 	case "Delete":
-		if a.Actor == *peer.BaseUrl+"/federation/actor" {
+		if a.Actor == peer.BaseUrl+"/federation/actor" {
 			return f.receiveDelete(ctx, peer, a)
 		}
 
@@ -164,7 +168,7 @@ func (f *Federation) webFinger(r *http.Request, _ db.Peer, _ []byte) (int, any, 
 	resource := r.URL.Query().Get("resource")
 
 	name, host, ok := strings.Cut(strings.TrimPrefix(resource, "acct:"), "@")
-	if !ok || !strings.EqualFold(host, f.host) {
+	if !ok || !strings.EqualFold(host, f.Host()) {
 		return 0, nil, errNotFound
 	}
 
@@ -178,7 +182,7 @@ func (f *Federation) webFinger(r *http.Request, _ db.Peer, _ []byte) (int, any, 
 	}
 
 	return http.StatusOK, webFinger{
-		Subject: "acct:" + p.Username + "@" + f.host,
+		Subject: "acct:" + p.Username + "@" + f.Host(),
 		Links:   []webFingerLink{{Rel: "self", Type: ContentType, Href: f.UserActor(p.Username)}},
 	}, nil
 }

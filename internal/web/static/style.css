@@ -463,6 +463,14 @@ table form.inline :is(input, select) {
   min-height: 18rem;
 }
 
+/* A host token is one long word, so it wraps anywhere. */
+textarea.token {
+  width: 100%;
+  font-family: var(--font-mono);
+  font-size: var(--text-7);
+  word-break: break-all;
+}
+
 label.indent {
   margin-inline-start: var(--space-6);
 }

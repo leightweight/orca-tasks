@@ -32,7 +32,7 @@ func (f *Federation) send(ctx context.Context, project db.Project, actor int64, 
 		return Answer{}, err
 	}
 
-	if peer.RemovedAt != nil || peer.BaseUrl == nil {
+	if peer.RemovedAt != nil {
 		return Answer{}, store.ErrHomeUnreachable
 	}
 
@@ -61,7 +61,7 @@ func (f *Federation) send(ctx context.Context, project db.Project, actor int64, 
 
 	var answer Answer
 
-	err = f.Do(ctx, http.MethodPost, *peer.BaseUrl+"/federation/inbox", activity, &answer)
+	err = f.Do(ctx, http.MethodPost, peer.BaseUrl+"/federation/inbox", activity, &answer)
 
 	var remote *RemoteError
 
@@ -213,7 +213,7 @@ func (f *Federation) UpdateIssue(ctx context.Context, project db.Project, actor 
 
 	if change.Comment != "" {
 		e.Comment = f.globalize(ctx, project, change.Comment)
-		e.CommentID = f.BaseURL + "/federation/notes/" + newToken()
+		e.CommentID = f.base() + "/federation/notes/" + newToken()
 	}
 
 	_, err := f.send(ctx, project, actor, "Update", e)
@@ -224,7 +224,7 @@ func (f *Federation) UpdateIssue(ctx context.Context, project db.Project, actor 
 // AddComment sends a comment to the project's home. The comment's URL is on
 // this server, which made it.
 func (f *Federation) AddComment(ctx context.Context, project db.Project, actor int64, issue db.Issue, body string) (db.Comment, error) {
-	note := Note{Type: "Note", ID: f.BaseURL + "/federation/notes/" + newToken(), Number: issue.Number, Content: f.globalize(ctx, project, body)}
+	note := Note{Type: "Note", ID: f.base() + "/federation/notes/" + newToken(), Number: issue.Number, Content: f.globalize(ctx, project, body)}
 
 	if _, err := f.send(ctx, project, actor, "Create", note); err != nil {
 		return db.Comment{}, err

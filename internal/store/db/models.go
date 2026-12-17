@@ -59,6 +59,8 @@ type Federation struct {
 	PublicKey  []byte
 	PrivateKey []byte
 	CreatedAt  time.Time
+	LocalName  *string
+	HostUrl    *string
 }
 
 type FederationInvite struct {
@@ -75,6 +77,17 @@ type FederationInvite struct {
 	Role        string
 	CreatedAt   time.Time
 	AnsweredAt  *time.Time
+}
+
+type HostInvite struct {
+	ID        int64
+	Name      string
+	CodeHash  []byte
+	CreatedBy int64
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	UsedAt    *time.Time
+	PeerID    *int64
 }
 
 type Issue struct {
@@ -128,7 +141,7 @@ type Peer struct {
 	ID            int64
 	Kind          string
 	Host          string
-	BaseUrl       *string
+	BaseUrl       string
 	PublicKey     []byte
 	CreatedAt     time.Time
 	LastContactAt *time.Time

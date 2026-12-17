@@ -2,7 +2,7 @@
 
 Status: partly built.
 [Federation in design.md](design.md#federation) describes the parts that are, and stays the source of truth for them.
-Built so far are peers, invitations, replicas, changes from replicas, conflicts, and attachments.
+Built so far are peers, invitations, replicas, changes from replicas, conflicts, attachments, and local servers connecting to a public server.
 The rest, starting with [pending changes](#what-a-replica-shows) and [hosted projects](#hosting-projects-for-a-local-server), is still a proposal.
 
 ## Goals
@@ -88,8 +88,9 @@ Only servers talk to each other.
 Two public servers send activities to each other's inboxes with signed HTTP POST requests, as ActivityPub does.
 
 A local server listens only on 127.0.0.1, so nothing can connect to it.
-It opens a WebSocket to its mirror's server when it starts, signed like any other request, and keeps it open, reconnecting with backoff when it drops.
-Activities go both ways over that one connection, so a change on either side shows up on the other within a second while the laptop is awake.
+It connects to one public server with a host token, and opens a WebSocket to it when it starts, signed like any other request, and keeps it open, reconnecting with backoff when it drops.
+The local server sends its own requests to the public server over HTTPS as usual.
+The public server's requests to it travel over the connection as signed HTTP requests, which it answers through its usual federation routes, so a change on either side shows up on the other within a second while the laptop is awake.
 The traffic is a handful of small messages per change, which is nothing for a project with a few members.
 
 ## Identity and trust
@@ -302,13 +303,48 @@ A mirror holds a new attachment until the laptop collects it over the WebSocket.
 
 ## Share links
 
-A share lives on the server guests reach.
-For a public home, that is the home.
-For a hosted project, it is the mirror, since the laptop can't serve links.
+A share belongs to the project, like a comment, so every copy has it.
+Creating a share, renaming it, replacing its link, and revoking it are changes like any other.
+They go to the home, which logs them and sends them to every replica.
 
-A member asks for a share from the issue's Share page on their own server, which sends the request to the server that holds shares and shows the link it answers with.
+Each server that has a copy of the project and that guests can reach serves the share at a link of its own.
+A link is `{base}/s/{id}/{token}`, with the share's ID on that server and a token that server makes from its own secret key, so no server can make another's links.
+A local server has no link, since nobody else can reach it.
+Sharing never sends the project to a server that doesn't already have a copy.
+
+```mermaid
+sequenceDiagram
+    participant Dan as Dan, on his laptop
+    participant L as Laptop, home
+    participant S as tasks.example.com, mirror
+    participant R as tasks.example.org, replica
+    participant G as Tyler, a guest
+
+    Dan->>L: Shares DOCS-4 with Tyler
+    L-->>S: The new share, over the WebSocket
+    S-->>R: The new share, in the log
+    Dan->>L: Opens the share's links
+    L->>S: Asks for its link
+    L->>R: Asks for its link, through the mirror
+    L-->>Dan: Both links, labeled by host
+    Dan->>G: Sends the tasks.example.com link
+    G->>S: Reads DOCS-4 and comments
+    S-->>L: The guest comment, when the laptop connects
+```
+
+An issue's Share page lists each share's links, one per server, labeled by host, with when each was last used.
+The page asks every server for its link when it opens, with a signed request on behalf of the member.
+A server answers only a server that has a copy of the project, for a member of the project.
+A row for a server that doesn't answer says so instead of showing a link.
+The member copies whichever link suits the guest, and can send another server's link later without making a new share.
+Links nobody copied give nobody access, since each one is a separate secret.
+
+Revoking a share or replacing its link changes it on every server at once, through the log.
+A server that is behind keeps accepting the old link until the change reaches it, which is usually under a second.
+For a hosted project, the change starts on the laptop, so it hasn't happened anywhere until the laptop connects.
+
 A guest's comment is an ordinary write, so it reaches the home and every replica, attributed to `Tyler (Guest)`.
-On a mirror, the guest sees their comment as soon as they post it, marked as pending, and it reaches the laptop when the laptop next connects.
+On a replica, the guest sees their comment as soon as they post it, marked as pending, until the home accepts it.
 Like any queued change, it fails after a week without an answer.
 The guest page then shows it as not delivered, with its text, for as long as the share link works.
 
@@ -325,14 +361,15 @@ sequenceDiagram
     participant L as Dan's laptop, serve --local
     actor Dan
 
-    Alice->>S: Creates a host invitation for Dan
-    S-->>Alice: A one-time invitation code
-    Alice->>Dan: Sends the code
-    Dan->>L: orca-tasks host add tasks.example.com CODE
-    L->>S: Redeems the code with the laptop's public key
+    Alice->>S: Makes a host token named dans-laptop
+    S-->>Alice: orca-tasks-host:… with the URL, name, code, and key fingerprint
+    Alice->>Dan: Sends the token
+    Dan->>L: Pastes the token on the Federation page
+    L->>S: Checks the key against the fingerprint, then redeems the code
     S->>S: Records the laptop as a peer, and Dan as dan@dans-laptop
+    L->>S: Opens the WebSocket
     Dan->>L: Mirrors DOCS to tasks.example.com
-    L->>S: Opens the WebSocket and sends a snapshot of DOCS
+    L->>S: Sends a snapshot of DOCS
     S->>S: Creates the mirror of DOCS
     loop While the laptop is awake
         L->>S: Accepted changes, in sequence
@@ -341,8 +378,10 @@ sequenceDiagram
     end
 ```
 
-The invitation names the local server, here `dans-laptop`, because a laptop has no domain name.
-The host serves actor documents for the laptop's users and agents, signed with the laptop's key, so other peers can find and invite `dan@dans-laptop` like anyone else.
+The token names the local server, here `dans-laptop`, because a laptop has no domain name.
+The laptop's actors live under the host's URL, at `/federation/local/dans-laptop`, so the host can invite `dan@dans-laptop` like anyone else.
+Connecting, and joining projects on the host through the connection, are built.
+Mirroring the laptop's own projects to the host is not yet.
 Dan chooses which projects to mirror, one at a time, and can mirror as many as the host's limits allow.
 
 Alice is not a member of DOCS, and as site administrator she sees its counts, not its contents, as with any project.
@@ -424,7 +463,7 @@ New columns:
 - `principals`: the actor URL and peer of a remote principal.
 - `projects`: the home peer, empty for a project whose home is this server, whether this copy is a mirror, the project's actor URL, the last sequence number applied, and when the home deleted it.
 - `issues`: the actor URL, and an empty number for a pending issue on a mirror.
-- `comments` and `attachments`: the object URL, so activities can refer to them.
+- `comments`, `attachments`, and `shares`: the object URL, so activities can refer to them.
 
 Every column a query filters or joins on gets an index, as for the rest of the schema.
 

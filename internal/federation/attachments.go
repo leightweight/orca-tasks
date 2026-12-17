@@ -216,7 +216,7 @@ func (f *Federation) fetchAttachment(ctx context.Context, row db.UnfetchedAttach
 		return err
 	}
 
-	res, err := f.Client.Do(req)
+	res, err := f.roundTrip(req)
 	if err != nil {
 		return err
 	}
@@ -325,7 +325,7 @@ func (f *Federation) post(ctx context.Context, project db.Project, target string
 		return Answer{}, err
 	}
 
-	res, err := f.Client.Do(req)
+	res, err := f.roundTrip(req)
 	if err != nil {
 		return Answer{}, store.ErrHomeUnreachable
 	}
@@ -377,7 +377,7 @@ func (f *Federation) receiveAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	activityID, actor := query.Get("id"), query.Get("actor")
-	if peer.BaseUrl == nil || !sameServer(activityID, *peer.BaseUrl) {
+	if !under(activityID, peer.BaseUrl) {
 		f.fail(w, r, forbidden("an upload's ID must be on the server that sends it"))
 		return
 	}
@@ -437,7 +437,7 @@ func (f *Federation) removeAttachment(ctx context.Context, project db.Project, p
 		return badRequest("a Remove names the attachment")
 	}
 
-	rest, ok := strings.CutPrefix(objectURL, f.BaseURL+"/federation/attachments/")
+	rest, ok := strings.CutPrefix(objectURL, f.base()+"/federation/attachments/")
 	if !ok {
 		return refuse("that attachment isn't on this server")
 	}

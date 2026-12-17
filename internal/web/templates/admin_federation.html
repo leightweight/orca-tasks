@@ -1,7 +1,25 @@
-{{define "intro"}}<p>Federation lets people on other orca-tasks servers join this server's projects, and this server's people join theirs. Each server keeps a full copy of the projects its people belong to. Servers only talk to servers you approve here, and both sides have to approve each other.</p>{{end}}
+{{define "intro"}}{{if .Data.Local}}<p>Federation lets this server's people join projects on other orca-tasks servers, and keeps a copy of those projects here. This server runs in local mode, so other servers can't reach it. It connects to a public server instead, with a host token from that server's site administrators, and keeps that connection open while it runs.</p>{{else}}<p>Federation lets people on other orca-tasks servers join this server's projects, and this server's people join theirs. Each server keeps a full copy of the projects its people belong to. Servers only talk to servers you approve here, and both sides have to approve each other.</p>{{end}}{{end}}
 {{define "content"}}
 <div class="split">
   <div class="split-main">
+    {{with .Data.NewToken}}
+    <section class="card">
+      <h2>Host token for {{$.Data.NewName}}</h2>
+      <p>Send this to the person who runs {{$.Data.NewName}}. They paste it on their server's Federation page, and their server connects and is approved. It works once, within a week, and this is the only time it shows.</p>
+      <div class="copy-field"><input readonly value="{{.}}" aria-label="Host token"><button type="button" class="small outline" data-copy hidden>Copy</button></div>
+    </section>
+    {{end}}
+    {{if and .Data.Local (not .Data.HostURL)}}
+    <section class="card">
+      <h2>Connect to a public server</h2>
+      <form method="post" action="/admin/federation/connect" class="stack">
+        <label>Host token <textarea class="token" name="token" rows="4" required placeholder="orca-tasks-host:…" autocomplete="off" spellcheck="false"></textarea>
+          <small data-hint>A site administrator of the public server makes one on its Federation page. Connecting turns federation on here.</small>
+        </label>
+        <div class="buttons"><button>Connect</button></div>
+      </form>
+    </section>
+    {{end}}
     <section class="card">
       <h2>Approved servers</h2>
       <div class="table">
@@ -10,7 +28,7 @@
         <tbody>
         {{range .Data.Peers}}
           <tr>
-            <td><code>{{.Host}}</code>{{if eq .Kind "local"}} <span class="badge" data-variant="secondary">local</span>{{end}}</td>
+            <td><code>{{.Host}}</code>{{if eq .Kind "local"}} <span class="badge" data-variant="secondary">local</span>{{if index $.Data.Connected .Host}} <span class="badge" data-variant="success">connected</span>{{end}}{{end}}</td>
             <td class="num">{{.Users}}</td>
             <td>{{if .LastContactAt}}{{ago .LastContactAt}}{{else}}<span class="text-light">Never</span>{{end}}</td>
             <td class="actions"><a class="button small outline" data-variant="danger" href="/admin/federation/peers/{{.ID}}/remove">Remove</a></td>
@@ -21,7 +39,7 @@
         </tbody>
       </table>
       </div>
-      {{if .Data.Enabled}}
+      {{if and .Data.Enabled (not .Data.Local)}}
       <form method="post" action="/admin/federation/peers" class="inline">
         <label>Approve a server <input name="address" placeholder="tasks.example.org" required autocomplete="off"></label>
         <button>Approve</button>
@@ -29,17 +47,52 @@
       <p class="text-light">This server fetches the other server's key, so it must be running with federation turned on.</p>
       {{end}}
     </section>
+    {{if and .Data.Enabled (not .Data.Local)}}
+    <section class="card">
+      <h2>Local servers</h2>
+      <p>Someone running <code>orca-tasks serve --local</code> can't be reached by other servers, so their server connects to this one instead. Make a host token for it, and send it to them. The name you give it goes in its people's addresses here, as in <code>dan@dans-laptop</code>.</p>
+      {{with .Data.HostInvites}}
+      <div class="table">
+      <table>
+        <thead><tr><th>Unused token for</th><th>Made</th><th>Expires</th><th></th></tr></thead>
+        <tbody>
+        {{range .}}
+          <tr>
+            <td><code>{{.Name}}</code></td>
+            <td>{{ago .CreatedAt}}</td>
+            <td>{{ago .ExpiresAt}}</td>
+            <td class="actions"><form method="post" action="/admin/federation/hosting/{{.ID}}/delete"><button class="small outline" data-variant="danger">Delete</button></form></td>
+          </tr>
+        {{end}}
+        </tbody>
+      </table>
+      </div>
+      {{end}}
+      <form method="post" action="/admin/federation/hosting" class="inline">
+        <label>Name <input name="name" placeholder="dans-laptop" required autocomplete="off" pattern="[a-z0-9][a-z0-9\-]*"></label>
+        <button>Make a host token</button>
+      </form>
+    </section>
+    {{end}}
   </div>
   <aside class="card split-side">
     <dl class="fields stacked">
       <dt>Federation</dt><dd>{{if .Data.Enabled}}<span class="badge" data-variant="success">on</span>{{else}}<span class="badge" data-variant="secondary">off</span>{{end}}</dd>
-      <dt>This server</dt><dd><code>{{.Data.Host}}</code></dd>
+      {{if .Data.HostURL}}
+      <dt>Public server</dt><dd><code>{{.Data.HostURL}}</code> {{if .Data.HostConnected}}<span class="badge" data-variant="success">connected</span>{{else}}<span class="badge" data-variant="secondary">not connected</span>{{end}}</dd>
+      {{end}}
+      {{if or (not .Data.Local) .Data.HostURL}}<dt>This server</dt><dd><code>{{.Data.Host}}</code></dd>{{end}}
       <dt>Key fingerprint</dt><dd><code>{{.Data.Fingerprint}}</code></dd>
     </dl>
+    {{if .Data.HostURL}}
+    <a class="button outline" data-variant="danger" href="/admin/federation/disconnect">Disconnect</a>
+    {{end}}
+    {{if or (not .Data.Local) .Data.HostURL}}
     {{if .Data.Enabled}}
     <form method="post" action="/admin/federation/disable"><button class="outline" data-variant="danger">Turn off</button></form>
     {{else}}
     <form method="post" action="/admin/federation/enable"><button>Turn on</button></form>
+    {{end}}
     {{end}}
   </aside>
 </div>

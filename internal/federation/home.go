@@ -22,13 +22,13 @@ const maxEntries = 200
 
 // newID makes an activity's ID, unique to this server.
 func (f *Federation) newID() string {
-	return f.BaseURL + "/federation/activities/" + rand.Text()
+	return f.base() + "/federation/activities/" + rand.Text()
 }
 
 // localProject is the ID of a project this server is the home of, from its
 // actor URL.
 func (f *Federation) localProject(ctx context.Context, actor string) (db.Project, error) {
-	rest, ok := strings.CutPrefix(actor, f.BaseURL+"/federation/projects/")
+	rest, ok := strings.CutPrefix(actor, f.base()+"/federation/projects/")
 	if !ok {
 		return db.Project{}, errNotFound
 	}
@@ -64,10 +64,6 @@ func (f *Federation) Invite(ctx context.Context, project db.Project, inviter db.
 	invitee, peer, err := f.FindRemoteUser(ctx, address)
 	if err != nil {
 		return db.Principal{}, err
-	}
-
-	if peer.BaseUrl == nil {
-		return db.Principal{}, ErrNoSuchUser
 	}
 
 	if m, err := f.Store.GetMembership(ctx, db.GetMembershipParams{ProjectID: project.ID, PrincipalID: invitee.ID}); err == nil && m.RemovedAt == nil {
@@ -107,7 +103,7 @@ func (f *Federation) Invite(ctx context.Context, project db.Project, inviter db.
 		Role:    role,
 	}
 
-	if err := f.Do(ctx, http.MethodPost, *peer.BaseUrl+"/federation/inbox", activity, nil); err != nil {
+	if err := f.Do(ctx, http.MethodPost, peer.BaseUrl+"/federation/inbox", activity, nil); err != nil {
 		return db.Principal{}, fmt.Errorf("sending the invitation to %s: %w", peer.Host, err)
 	}
 
@@ -383,7 +379,7 @@ func (f *Federation) member(ctx context.Context, peer db.Peer, project db.Projec
 // fetching anything from the actor's server.
 func (f *Federation) knownMember(ctx context.Context, peer db.Peer, project db.Project, actor string) (db.Principal, db.Membership, error) {
 	p, err := f.Store.GetPrincipalByActor(ctx, &actor)
-	if err != nil || peer.BaseUrl == nil || !sameServer(actor, *peer.BaseUrl) {
+	if err != nil || !under(actor, peer.BaseUrl) {
 		return db.Principal{}, db.Membership{}, forbidden("unknown actor")
 	}
 
@@ -509,7 +505,7 @@ func (f *Federation) assignee(ctx context.Context, project db.Project, actor str
 // principalForActor is the principal for an actor URL this server already
 // knows: one of its own users, or a remote one.
 func (f *Federation) principalForActor(ctx context.Context, actor string) (db.Principal, error) {
-	if username, ok := strings.CutPrefix(actor, f.BaseURL+"/federation/users/"); ok {
+	if username, ok := strings.CutPrefix(actor, f.base()+"/federation/users/"); ok {
 		return f.Store.GetPrincipalByUsername(ctx, username)
 	}
 
@@ -655,7 +651,7 @@ func (f *Federation) comment(ctx context.Context, project db.Project, membership
 	}
 
 	// The Note is the replica's, so its URL must be on the replica's server.
-	if !sameServer(n.ID, a.Actor) {
+	if base, _, ok := strings.Cut(a.Actor, "/federation/users/"); !ok || !under(n.ID, base) {
 		return badRequest("a Note's ID must be on its author's server")
 	}
 
@@ -687,14 +683,12 @@ func (f *Federation) deleteIssue(ctx context.Context, project db.Project, princi
 	return f.Store.DeleteIssue(ctx, principal.ID, issue.ID)
 }
 
-// sameServer is whether two URLs have the same scheme and host.
-func sameServer(a, b string) bool {
-	schemeA, restA, _ := strings.Cut(a, "://")
-	schemeB, restB, _ := strings.Cut(b, "://")
-	hostA, _, _ := strings.Cut(restA, "/")
-	hostB, _, _ := strings.Cut(restB, "/")
-
-	return schemeA == schemeB && strings.EqualFold(hostA, hostB)
+// under is whether a URL belongs to the server whose base URL is base. A
+// local server's base URL is under its public server's, so the public
+// server can speak for the local servers connected to it, and a local server
+// can't speak for the public server.
+func under(target, base string) bool {
+	return strings.HasPrefix(target, base+"/")
 }
 
 // notifyDeleted tells a deleted project's replicas, which keep their copies
@@ -702,14 +696,10 @@ func sameServer(a, b string) bool {
 // project that no longer answers.
 func (f *Federation) notifyDeleted(ctx context.Context, project db.Project, followers []db.Peer) {
 	for _, peer := range followers {
-		if peer.BaseUrl == nil {
-			continue
-		}
-
 		object, _ := json.Marshal(f.ProjectActor(project.ID))
 		activity := Activity{Context: activityStreams, ID: f.newID(), Type: "Delete", Actor: f.ServerActor(), Target: f.ProjectActor(project.ID), Object: object}
 
-		if err := f.Do(ctx, http.MethodPost, *peer.BaseUrl+"/federation/inbox", activity, nil); err != nil {
+		if err := f.Do(ctx, http.MethodPost, peer.BaseUrl+"/federation/inbox", activity, nil); err != nil {
 			f.Log.Warn("telling a replica its project was deleted", "peer", peer.Host, "project", project.ID, "error", err)
 		}
 	}

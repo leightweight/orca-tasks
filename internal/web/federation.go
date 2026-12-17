@@ -1,14 +1,14 @@
 package web
 
 import (
-	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/leightweight/orca-tasks/internal/federation"
 	"github.com/leightweight/orca-tasks/internal/store/db"
 )
 
@@ -17,11 +17,30 @@ type federationPage struct {
 	Host        string
 	Fingerprint string
 	Peers       []db.ListPeersRow
+
+	// Connected names the local servers whose connections are open.
+	Connected map[string]bool
+
+	// On a public server, the host tokens nobody has used, and one just made,
+	// which is the only time it shows.
+	HostInvites []db.HostInvite
+	NewToken    string
+	NewName     string
+
+	// On a local server, whether it is one, the public server it connected to,
+	// and whether that connection is open.
+	Local         bool
+	HostURL       string
+	HostConnected bool
 }
 
 // federationAdmin shows whether federation is on, this server's key, and the
 // servers it trusts.
 func (w *Web) federationAdmin(rw http.ResponseWriter, r *http.Request) {
+	w.renderFederation(rw, r, federationPage{})
+}
+
+func (w *Web) renderFederation(rw http.ResponseWriter, r *http.Request, page federationPage) {
 	ctx := r.Context()
 
 	enabled, err := w.Federation.Enabled(ctx)
@@ -36,14 +55,82 @@ func (w *Web) federationAdmin(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sum := sha256.Sum256(w.Federation.PublicKey())
+	page.Enabled = enabled
+	page.Host = w.Federation.Host()
+	page.Fingerprint = federation.Fingerprint(w.Federation.PublicKey())
+	page.Peers = peers
+	page.Connected = map[string]bool{}
+	page.Local = w.LocalAgent
+	page.HostConnected = w.Federation.HostConnected()
 
-	w.render(rw, r, http.StatusOK, "admin_federation", "Federation", federationPage{
-		Enabled:     enabled,
-		Host:        w.Federation.Host(),
-		Fingerprint: base64.RawStdEncoding.EncodeToString(sum[:]),
-		Peers:       peers,
-	})
+	linked, err := w.Federation.HostLinked(ctx)
+	if err != nil {
+		w.serverError(rw, r, err)
+		return
+	}
+
+	if linked {
+		page.HostURL = w.Federation.HostURL()
+	}
+
+	for _, p := range peers {
+		if p.Kind == "local" && w.Federation.Connected(p.Host) {
+			page.Connected[p.Host] = true
+		}
+	}
+
+	if !page.Local {
+		if page.HostInvites, err = w.Store.ListHostInvites(ctx); err != nil {
+			w.serverError(rw, r, err)
+			return
+		}
+	}
+
+	w.render(rw, r, http.StatusOK, "admin_federation", "Federation", page)
+}
+
+// createHostInvite makes a host token and shows it once.
+func (w *Web) createHostInvite(rw http.ResponseWriter, r *http.Request) {
+	name := r.PostFormValue("name")
+
+	token, err := w.Federation.CreateHostInvite(r.Context(), currentUser(r.Context()).ID, name)
+	if err != nil {
+		w.redirectError(rw, r, "/admin/federation", capitalize(err.Error())+".")
+		return
+	}
+
+	w.renderFederation(rw, r, federationPage{NewToken: token, NewName: strings.ToLower(strings.TrimSpace(name))})
+}
+
+func (w *Web) deleteHostInvite(rw http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		w.notFound(rw, r)
+		return
+	}
+
+	if err := w.Store.DeleteHostInvite(r.Context(), id); err != nil {
+		w.serverError(rw, r, err)
+		return
+	}
+
+	w.redirect(rw, r, "/admin/federation", "Deleted the host token. Nobody can connect with it now.")
+}
+
+// connectToHost uses a host token on a local server.
+func (w *Web) connectToHost(rw http.ResponseWriter, r *http.Request) {
+	if !w.LocalAgent {
+		w.notFound(rw, r)
+		return
+	}
+
+	if err := w.Federation.Connect(r.Context(), r.PostFormValue("token")); err != nil {
+		w.redirectError(rw, r, "/admin/federation", capitalize(err.Error())+".")
+		return
+	}
+
+	address := currentUser(r.Context()).Username + "@" + w.Federation.Host()
+	w.redirect(rw, r, "/admin/federation", "Connected to "+w.Federation.HostURL()+". People there can invite you to their projects as "+address+".")
 }
 
 func (w *Web) setFederation(rw http.ResponseWriter, r *http.Request) {
@@ -59,6 +146,8 @@ func (w *Web) setFederation(rw http.ResponseWriter, r *http.Request) {
 		w.serverError(rw, r, err)
 		return
 	}
+
+	w.Federation.Reconnect()
 
 	flash := "Federation is off. Other servers can't reach this one's projects or users."
 	if enabled {
@@ -114,6 +203,12 @@ func (w *Web) removePeer(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// On a local server, removing its public server disconnects from it.
+	if w.LocalAgent && peer.BaseUrl == w.Federation.HostURL() {
+		w.disconnectFromHost(rw, r)
+		return
+	}
+
 	err := w.Store.InTx(r.Context(), func(q *db.Queries, _ pgx.Tx) error {
 		if err := q.RemovePeer(r.Context(), peer.ID); err != nil {
 			return err
@@ -127,6 +222,39 @@ func (w *Web) removePeer(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	w.redirect(rw, r, "/admin/federation", "Stopped trusting "+peer.Host+".")
+}
+
+func (w *Web) confirmDisconnect(rw http.ResponseWriter, r *http.Request) {
+	if !w.LocalAgent || !w.Federation.IsLocalServer() {
+		w.notFound(rw, r)
+		return
+	}
+
+	host := w.Federation.HostURL()
+
+	w.confirm(rw, r, "Disconnect from "+host+"?", confirmPage{
+		Detail: "This server stops trusting " + host + ", closes its connection, and turns federation off. " +
+			"Copies of projects from there stay here, but stop receiving changes. " +
+			"To connect again, you need a new host token from its site administrators.",
+		Button: "Disconnect",
+		Cancel: "/admin/federation",
+	})
+}
+
+func (w *Web) disconnectFromHost(rw http.ResponseWriter, r *http.Request) {
+	if !w.LocalAgent {
+		w.notFound(rw, r)
+		return
+	}
+
+	host := w.Federation.HostURL()
+
+	if err := w.Federation.Disconnect(r.Context()); err != nil {
+		w.serverError(rw, r, err)
+		return
+	}
+
+	w.redirect(rw, r, "/admin/federation", "Disconnected from "+host+". Paste a new host token to connect again.")
 }
 
 // inviteRemote invites a user on another server, by name@host, to a project.

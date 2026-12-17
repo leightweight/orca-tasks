@@ -79,7 +79,7 @@ type Web struct {
 	// which has no sharing, since nobody else can reach a local server.
 	ShareLinks *auth.ShareLinks
 
-	// Federation shares projects with other servers. It is nil in local mode.
+	// Federation shares projects with other servers.
 	Federation *federation.Federation
 
 	// LocalAgent makes setup also create an agent named "agent", which the local
@@ -213,6 +213,11 @@ func (w *Web) Register(mux *http.ServeMux) error {
 		page("GET /admin/federation", w.admin(w.federationAdmin))
 		page("POST /admin/federation/{action}", w.admin(w.setFederation))
 		page("POST /admin/federation/peers", w.admin(w.addPeer))
+		page("POST /admin/federation/hosting", w.admin(w.createHostInvite))
+		page("POST /admin/federation/hosting/{id}/delete", w.admin(w.deleteHostInvite))
+		page("POST /admin/federation/connect", w.admin(w.connectToHost))
+		page("GET /admin/federation/disconnect", w.admin(w.confirmDisconnect))
+		page("POST /admin/federation/disconnect", w.admin(w.disconnectFromHost))
 		page("GET /admin/federation/peers/{id}/remove", w.admin(w.confirmRemovePeer))
 		page("POST /admin/federation/peers/{id}/remove", w.admin(w.removePeer))
 		page("POST /invitations/{id}/{action}", w.signedIn(w.answerInvite))

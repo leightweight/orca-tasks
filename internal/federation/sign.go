@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -74,7 +73,7 @@ func (f *Federation) Do(ctx context.Context, method, target string, body, out an
 		return err
 	}
 
-	res, err := f.Client.Do(req)
+	res, err := f.roundTrip(req)
 	if err != nil {
 		return err
 	}
@@ -198,7 +197,7 @@ func (f *Federation) verify(r *http.Request, limit int64) (db.Peer, []byte, erro
 		return db.Peer{}, nil, err
 	}
 
-	if r.Header.Get(targetHeader) != f.BaseURL+r.URL.RequestURI() {
+	if r.Header.Get(targetHeader) != f.base()+r.URL.RequestURI() {
 		return db.Peer{}, nil, ErrBadSignature
 	}
 
@@ -242,25 +241,17 @@ func (f *Federation) verify(r *http.Request, limit int64) (db.Peer, []byte, erro
 }
 
 // peerForKey finds the approved peer a signing key ID belongs to. A server's
-// key ID is its actor URL.
+// key ID is its actor URL, at its base URL.
 func (f *Federation) peerForKey(ctx context.Context, keyID string) (db.Peer, error) {
-	u, err := url.Parse(keyID)
-	if err != nil || u.Host == "" {
+	base, ok := strings.CutSuffix(keyID, "/federation/actor")
+	if !ok {
 		return db.Peer{}, ErrUnknownPeer
 	}
 
-	peer, err := f.Store.GetPeerByHost(ctx, u.Host)
+	peer, err := f.Store.GetPeerByBaseURL(ctx, base)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return db.Peer{}, ErrUnknownPeer
 	}
 
-	if err != nil {
-		return db.Peer{}, err
-	}
-
-	if peer.BaseUrl == nil || *peer.BaseUrl+"/federation/actor" != keyID {
-		return db.Peer{}, ErrUnknownPeer
-	}
-
-	return peer, nil
+	return peer, err
 }

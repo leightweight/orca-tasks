@@ -55,7 +55,7 @@ func (f *Federation) serverActor() (Actor, error) {
 		Context:           activityStreams,
 		ID:                f.ServerActor(),
 		Type:              "Application",
-		PreferredUsername: f.host,
+		PreferredUsername: f.Host(),
 		Inbox:             f.Inbox(),
 		PublicKey: &PublicKey{
 			ID:           f.ServerActor(),
@@ -118,7 +118,7 @@ func (f *Federation) AddPeer(ctx context.Context, address string) (db.Peer, erro
 		return db.Peer{}, err
 	}
 
-	if base == f.BaseURL {
+	if base == f.base() {
 		return db.Peer{}, errors.New("that is this server's own address")
 	}
 
@@ -129,7 +129,7 @@ func (f *Federation) AddPeer(ctx context.Context, address string) (db.Peer, erro
 
 	u, _ := url.Parse(base)
 
-	peer, err := f.Store.InsertPeer(ctx, db.InsertPeerParams{Kind: "server", Host: u.Host, BaseUrl: &base, PublicKey: key})
+	peer, err := f.Store.InsertPeer(ctx, db.InsertPeerParams{Kind: "server", Host: u.Host, BaseUrl: base, PublicKey: key})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return db.Peer{}, errors.New("that server is already approved")
 	}
@@ -216,13 +216,9 @@ func (f *Federation) FindRemoteUser(ctx context.Context, address string) (db.Pri
 		return db.Principal{}, db.Peer{}, err
 	}
 
-	if peer.BaseUrl == nil {
-		return db.Principal{}, db.Peer{}, ErrNoSuchUser
-	}
-
 	var finger webFinger
 
-	err = f.Do(ctx, http.MethodGet, *peer.BaseUrl+"/.well-known/webfinger?resource="+url.QueryEscape("acct:"+name+"@"+host), nil, &finger)
+	err = f.Do(ctx, http.MethodGet, peer.BaseUrl+"/.well-known/webfinger?resource="+url.QueryEscape("acct:"+name+"@"+host), nil, &finger)
 
 	var remote *RemoteError
 	if errors.As(err, &remote) && remote.Status == http.StatusNotFound {
@@ -246,7 +242,7 @@ func (f *Federation) FindRemoteUser(ctx context.Context, address string) (db.Pri
 // recordRemoteActor fetches a user's or agent's actor from its server and
 // records it as a remote principal, or updates its display name.
 func (f *Federation) recordRemoteActor(ctx context.Context, peer db.Peer, actorURL string) (db.Principal, error) {
-	if peer.BaseUrl == nil || !strings.HasPrefix(actorURL, *peer.BaseUrl+"/federation/users/") {
+	if !strings.HasPrefix(actorURL, peer.BaseUrl+"/federation/users/") {
 		return db.Principal{}, fmt.Errorf("%s doesn't belong to %s", actorURL, peer.Host)
 	}
 

@@ -639,3 +639,72 @@ NOTIFY federation;
 
 -- name: ListenFederation :exec
 LISTEN federation;
+
+-- name: GetPeerByBaseURL :one
+-- Only approved peers, so a removed one can't sign requests.
+SELECT  *
+FROM    peers
+WHERE   base_url = @base_url
+        AND removed_at IS NULL;
+
+-- name: CreateHostInvite :one
+INSERT INTO host_invites
+    (name
+    ,code_hash
+    ,created_by
+    ,expires_at)
+VALUES
+    (LOWER(@name)
+    ,@code_hash
+    ,@created_by
+    ,@expires_at)
+RETURNING
+    *;
+
+-- name: ListHostInvites :many
+-- The codes nobody has used yet, newest first.
+SELECT  *
+FROM    host_invites
+WHERE   used_at IS NULL
+        AND expires_at > NOW()
+ORDER BY created_at DESC;
+
+-- name: DeleteHostInvite :exec
+DELETE
+FROM    host_invites
+WHERE   id = @id
+        AND used_at IS NULL;
+
+-- name: LockHostInvite :one
+-- A code that is unused and unexpired, locked so two redemptions can't both
+-- use it.
+SELECT  *
+FROM    host_invites
+WHERE   code_hash = @code_hash
+        AND used_at IS NULL
+        AND expires_at > NOW()
+FOR UPDATE;
+
+-- name: UseHostInvite :exec
+UPDATE  host_invites
+SET      used_at    = NOW()
+        ,peer_id    = @peer_id
+WHERE   id = @id;
+
+-- name: SetLocalIdentity :exec
+-- A local server that connected to a public server takes the name the
+-- public server gave it, and turns federation on.
+UPDATE  federation
+SET      local_name = @local_name
+        ,host_url   = @host_url
+        ,enabled    = TRUE
+WHERE   id = 1;
+
+-- name: ClearLocalIdentity :exec
+-- A local server that disconnects from its public server goes back to how it
+-- was before it connected, with federation off.
+UPDATE  federation
+SET      local_name = NULL
+        ,host_url   = NULL
+        ,enabled    = FALSE
+WHERE   id = 1;

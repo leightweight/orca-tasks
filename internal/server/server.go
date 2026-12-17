@@ -58,7 +58,6 @@ type App struct {
 	Files *attachments.Dir
 	Log   *slog.Logger
 
-	// Federation is nil in local mode.
 	Federation *federation.Federation
 
 	// Socket is the local mode socket, or empty.
@@ -145,20 +144,22 @@ func Build(ctx context.Context, s *store.Store, cfg Config, log *slog.Logger) (*
 		MaxUpload:    cfg.MaxUpload,
 	}
 
+	// Local mode has no share links, since nobody else can reach it, but it
+	// can federate by connecting to a public server.
 	if cfg.Socket == "" {
 		w.ShareLinks = box.ShareLinks()
-
-		fed, err := federation.New(ctx, s, box, baseURL, log, now)
-		if err != nil {
-			return nil, err
-		}
-
-		fed.Catalog = catalog
-		fed.Files = files
-		fed.MaxUpload = cfg.MaxUpload
-		s.Remote = fed
-		w.Federation = fed
 	}
+
+	fed, err := federation.New(ctx, s, box, baseURL, log, now)
+	if err != nil {
+		return nil, err
+	}
+
+	fed.Catalog = catalog
+	fed.Files = files
+	fed.MaxUpload = cfg.MaxUpload
+	s.Remote = fed
+	w.Federation = fed
 
 	hasUsers, err := s.HasUsers(ctx)
 	if err != nil {

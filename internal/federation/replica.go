@@ -25,11 +25,11 @@ func (f *Federation) receiveInvite(ctx context.Context, peer db.Peer, a Activity
 		return 0, nil, badRequest("an Invite names the invitee, the project, and the inviter")
 	}
 
-	if peer.BaseUrl == nil || !strings.HasPrefix(a.Target, *peer.BaseUrl+"/") || a.Project.ID != a.Target {
+	if !strings.HasPrefix(a.Target, peer.BaseUrl+"/") || a.Project.ID != a.Target {
 		return 0, nil, badRequest("an Invite's project must be on the inviting server")
 	}
 
-	username, ok := strings.CutPrefix(invitee, f.BaseURL+"/federation/users/")
+	username, ok := strings.CutPrefix(invitee, f.base()+"/federation/users/")
 	if !ok {
 		return 0, nil, errNotFound
 	}
@@ -75,7 +75,7 @@ func (f *Federation) AnswerInvite(ctx context.Context, user db.Principal, invite
 		return db.Project{}, err
 	}
 
-	if peer.RemovedAt != nil || peer.BaseUrl == nil {
+	if peer.RemovedAt != nil {
 		return db.Project{}, fmt.Errorf("%s is no longer an approved server", peer.Host)
 	}
 
@@ -90,7 +90,7 @@ func (f *Federation) AnswerInvite(ctx context.Context, user db.Principal, invite
 	object, _ := json.Marshal(invite.ActivityID)
 	activity := Activity{Context: activityStreams, ID: f.newID(), Type: "Accept", Actor: f.UserActor(user.Username), Target: invite.ProjectUrl, Object: object}
 
-	if err := f.Do(ctx, http.MethodPost, *peer.BaseUrl+"/federation/inbox", activity, nil); err != nil {
+	if err := f.Do(ctx, http.MethodPost, peer.BaseUrl+"/federation/inbox", activity, nil); err != nil {
 		// The invitation can be answered again once the home is reachable.
 		_ = f.Store.ReopenInvite(ctx, invite.ID)
 		return db.Project{}, fmt.Errorf("telling %s: %w", peer.Host, err)
@@ -101,11 +101,14 @@ func (f *Federation) AnswerInvite(ctx context.Context, user db.Principal, invite
 		project, err = f.startReplica(ctx, peer, invite.ProjectUrl)
 	}
 
-	if err != nil {
-		return db.Project{}, err
+	if err == nil {
+		err = f.catchUp(ctx, project.ID)
 	}
 
-	if err := f.catchUp(ctx, project.ID); err != nil {
+	// The home has the membership already, and answers a second Accept the
+	// same way, so joining again retries the download.
+	if err != nil {
+		_ = f.Store.ReopenInvite(ctx, invite.ID)
 		return db.Project{}, err
 	}
 
@@ -316,7 +319,7 @@ type applier struct {
 // principal is the principal for a person the home sent, recording them the
 // first time. This server's own users are matched by their actor URL.
 func (a *applier) principal(ctx context.Context, p *Person) (db.Principal, error) {
-	if username, ok := strings.CutPrefix(p.ID, a.f.BaseURL+"/federation/users/"); ok {
+	if username, ok := strings.CutPrefix(p.ID, a.f.base()+"/federation/users/"); ok {
 		return a.q.GetPrincipalByUsername(ctx, username)
 	}
 
@@ -326,16 +329,16 @@ func (a *applier) principal(ctx context.Context, p *Person) (db.Principal, error
 		return db.Principal{}, err
 	}
 
-	u, err := url.Parse(p.ID)
-	if err != nil || !strings.EqualFold(u.Host, p.Host) || p.Username == "" {
-		return db.Principal{}, fmt.Errorf("%s isn't on %s", p.ID, p.Host)
+	peerID, err := a.personPeer(ctx, p)
+	if err != nil {
+		return db.Principal{}, err
 	}
 
 	username := RemoteUsername(p.Username, p.Host)
 	name := cmpOr(p.Name, p.Username)
 
 	if p.Owner == nil {
-		return a.q.UpsertRemoteUser(ctx, db.UpsertRemoteUserParams{Username: username, DisplayName: name, PeerID: &a.peer.ID, ActorUrl: &p.ID})
+		return a.q.UpsertRemoteUser(ctx, db.UpsertRemoteUserParams{Username: username, DisplayName: name, PeerID: &peerID, ActorUrl: &p.ID})
 	}
 
 	owner, err := a.principal(ctx, p.Owner)
@@ -343,7 +346,41 @@ func (a *applier) principal(ctx context.Context, p *Person) (db.Principal, error
 		return db.Principal{}, err
 	}
 
-	return a.q.UpsertRemoteAgent(ctx, db.UpsertRemoteAgentParams{Username: username, DisplayName: name, OwnerID: &owner.ID, PeerID: &a.peer.ID, ActorUrl: &p.ID})
+	return a.q.UpsertRemoteAgent(ctx, db.UpsertRemoteAgentParams{Username: username, DisplayName: name, OwnerID: &owner.ID, PeerID: &peerID, ActorUrl: &p.ID})
+}
+
+// personPeer checks that a person the home sent is on the server they name,
+// and returns the peer to record them under. A person on an approved server
+// has an actor under its base URL. A local server's actors live under its
+// public server's URL, so a person on a server this one doesn't know is
+// either at that host, or a local server's at /federation/local/{name}.
+// Either way they are recorded under the home, which vouched for them.
+func (a *applier) personPeer(ctx context.Context, p *Person) (int64, error) {
+	bad := fmt.Errorf("%s isn't on %s", p.ID, p.Host)
+
+	if p.Username == "" || p.Host == "" {
+		return 0, bad
+	}
+
+	peer, err := a.q.GetPeerByHost(ctx, p.Host)
+	if err == nil {
+		if !under(p.ID, peer.BaseUrl) {
+			return 0, bad
+		}
+
+		return peer.ID, nil
+	}
+
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return 0, err
+	}
+
+	u, err := url.Parse(p.ID)
+	if err != nil || (!strings.EqualFold(u.Host, p.Host) && !strings.HasPrefix(u.Path, localPath+strings.ToLower(p.Host)+"/")) {
+		return 0, bad
+	}
+
+	return a.peer.ID, nil
 }
 
 // membership is the membership a person acts through in the replica. Someone

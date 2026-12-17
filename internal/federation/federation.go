@@ -15,6 +15,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,16 +39,52 @@ type Federation struct {
 	// replica may upload.
 	Files     *attachments.Dir
 	MaxUpload int64
-	BaseURL   string
 	Log       *slog.Logger
 	Now       func() time.Time
+
+	// BaseURL is the web interface's address, which links in issue text
+	// point at. Other servers know this server by its identity instead,
+	// which is the same address unless it is a local server that connected
+	// to a public one.
+	BaseURL string
 
 	// Client makes requests to other servers. Tests replace its transport.
 	Client *http.Client
 
-	host string
-	key  ed25519.PrivateKey
+	identity atomic.Pointer[identity]
+
+	// own is this server's identity before it connects to a public server, and
+	// again after it disconnects.
+	own     *identity
+	key     ed25519.PrivateKey
+	tunnels tunnels
+	hostUp  atomic.Bool
+
+	// dropHost closes a local server's connection to its public server.
+	dropMu   sync.Mutex
+	dropHost context.CancelFunc
+
+	// wake starts Run's next round of deliveries, and reconnect starts a
+	// local server's next attempt to connect.
+	wake      chan struct{}
+	reconnect chan struct{}
 }
+
+// identity is how other servers know this one: the base URL its actors and
+// objects live under, and the host in its users' name@host addresses.
+type identity struct {
+	base string
+	host string
+
+	// hostURL is, on a local server, the public server it connected to.
+	hostURL string
+}
+
+// base is the URL other servers know this server by.
+func (f *Federation) base() string { return f.identity.Load().base }
+
+// hostURL is, on a local server, the public server it connected to.
+func (f *Federation) hostURL() string { return f.identity.Load().hostURL }
 
 // ErrDisabled is a federation request to a server whose site administrators
 // haven't turned federation on.
@@ -60,13 +98,17 @@ func New(ctx context.Context, s *store.Store, box *auth.SecretBox, baseURL strin
 	}
 
 	f := &Federation{
-		Store:   s,
-		BaseURL: strings.TrimRight(baseURL, "/"),
-		Log:     log,
-		Now:     now,
-		Client:  &http.Client{Timeout: RequestTimeout},
-		host:    strings.ToLower(base.Host),
+		Store:     s,
+		BaseURL:   strings.TrimRight(baseURL, "/"),
+		Log:       log,
+		Now:       now,
+		Client:    &http.Client{Timeout: RequestTimeout},
+		wake:      make(chan struct{}, 1),
+		reconnect: make(chan struct{}, 1),
 	}
+
+	f.own = &identity{base: f.BaseURL, host: strings.ToLower(base.Host)}
+	f.identity.Store(f.own)
 
 	row, err := s.GetFederation(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -94,11 +136,15 @@ func New(ctx context.Context, s *store.Store, box *auth.SecretBox, baseURL strin
 
 	f.key = ed25519.NewKeyFromSeed(seed)
 
+	if row.LocalName != nil && row.HostUrl != nil {
+		f.identity.Store(localIdentity(*row.HostUrl, *row.LocalName))
+	}
+
 	return f, nil
 }
 
 // Host is this server's host name, as other servers know it.
-func (f *Federation) Host() string { return f.host }
+func (f *Federation) Host() string { return f.identity.Load().host }
 
 // PublicKey is the key other servers check this server's signatures with.
 func (f *Federation) PublicKey() ed25519.PublicKey {
@@ -116,19 +162,19 @@ func (f *Federation) Enabled(ctx context.Context) (bool, error) {
 }
 
 // ServerActor is the URL of this server's own actor, which holds its key.
-func (f *Federation) ServerActor() string { return f.BaseURL + "/federation/actor" }
+func (f *Federation) ServerActor() string { return f.base() + "/federation/actor" }
 
 // Inbox is where other servers send activities.
-func (f *Federation) Inbox() string { return f.BaseURL + "/federation/inbox" }
+func (f *Federation) Inbox() string { return f.base() + "/federation/inbox" }
 
 // UserActor is the URL of a local user's or agent's actor.
 func (f *Federation) UserActor(username string) string {
-	return f.BaseURL + "/federation/users/" + username
+	return f.base() + "/federation/users/" + username
 }
 
 // ProjectActor is the URL of a project this server is the home of.
 func (f *Federation) ProjectActor(projectID int64) string {
-	return f.BaseURL + "/federation/projects/" + strconv.FormatInt(projectID, 10)
+	return f.base() + "/federation/projects/" + strconv.FormatInt(projectID, 10)
 }
 
 // ActorURL is the actor URL of any principal, local or remote.
@@ -141,8 +187,10 @@ func (f *Federation) ActorURL(p db.Principal) string {
 }
 
 // IsLocal is whether an actor URL belongs to this server.
+// The local servers connected to this one have URLs under it, but they
+// aren't this server.
 func (f *Federation) IsLocal(actor string) bool {
-	return strings.HasPrefix(actor, f.BaseURL+"/")
+	return under(actor, f.base()) && !strings.HasPrefix(actor, f.base()+localPath)
 }
 
 // RemoteUsername is the username a remote principal gets: its own username
