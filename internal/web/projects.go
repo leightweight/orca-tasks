@@ -482,7 +482,7 @@ func (w *Web) addMemberTo(rw http.ResponseWriter, r *http.Request, page formPage
 
 	user, err := w.Store.GetPrincipalByUsername(ctx, username)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (user.Kind != "user" || user.PeerID != nil)) {
-		w.fail(rw, r, "member_new", "Add a member", "There's no user named "+username+". Agents join with their owner.", page)
+		w.renderMemberForm(rw, r, "There's no user named "+username+". Agents join with their owner.", page)
 		return
 	}
 
@@ -493,7 +493,7 @@ func (w *Web) addMemberTo(rw http.ResponseWriter, r *http.Request, page formPage
 
 	key, err := w.Store.AddMember(ctx, project.ID, user.ID, role)
 	if errors.Is(err, store.ErrLastAdmin) {
-		w.fail(rw, r, "member_new", "Add a member", lastAdmin(user.Username, project.Name), page)
+		w.renderMemberForm(rw, r, lastAdmin(user.Username, project.Name), page)
 		return
 	}
 

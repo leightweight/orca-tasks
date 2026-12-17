@@ -134,7 +134,7 @@ func (w *Web) inviteRemote(rw http.ResponseWriter, r *http.Request, page formPag
 	ctx := r.Context()
 
 	if w.Federation == nil {
-		w.fail(rw, r, "member_new", "Add a member", "This server can't share projects with other servers.", page)
+		w.renderMemberForm(rw, r, "This server can't share projects with other servers.", page)
 		return
 	}
 
@@ -145,13 +145,13 @@ func (w *Web) inviteRemote(rw http.ResponseWriter, r *http.Request, page formPag
 	}
 
 	if !enabled {
-		w.fail(rw, r, "member_new", "Add a member", "Federation is off, so people on other servers can't join. A site administrator can turn it on.", page)
+		w.renderMemberForm(rw, r, "Federation is off, so people on other servers can't join. A site administrator can turn it on.", page)
 		return
 	}
 
 	invitee, err := w.Federation.Invite(ctx, page.Project, *currentUser(ctx), address, role)
 	if err != nil {
-		w.fail(rw, r, "member_new", "Add a member", capitalize(err.Error())+".", page)
+		w.renderMemberForm(rw, r, capitalize(err.Error())+".", page)
 		return
 	}
 

@@ -3,7 +3,8 @@
 {{define "content"}}
 <section class="card narrow">
   <form method="post" action="{{.Data.Action}}" class="stack">
-    <label>Username <input name="username" required value="{{.Data.Form.Get "username"}}" autofocus>
+    <label>Username <input name="username" required value="{{.Data.Form.Get "username"}}" autofocus autocomplete="off"{{if .Data.Candidates}} list="member-candidates"{{end}}>
+      {{with .Data.Candidates}}<datalist id="member-candidates">{{range .}}<option value="{{.Username}}">{{.DisplayName}}</option>{{end}}</datalist>{{end}}
       {{if .Federation}}<small data-hint>For someone on another server, enter their name and server, such as <code>dan@tasks.example.org</code>. They get an invitation to accept there.</small>{{end}}
     </label>
     <label>Role

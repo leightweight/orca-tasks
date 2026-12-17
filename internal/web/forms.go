@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/leightweight/orca-tasks/internal/store/db"
 )
@@ -22,6 +23,9 @@ type formPage struct {
 	Agents   []db.Principal
 	Projects []db.ListMyProjectsRow
 	Project  db.Project
+
+	// Candidates are the people the Add a member form suggests.
+	Candidates []db.MemberCandidatesRow
 }
 
 // formHas reports whether a form value, such as a checked box, was sent.
@@ -73,13 +77,40 @@ func (w *Web) newUserForm(rw http.ResponseWriter, r *http.Request) {
 func (w *Web) newMemberForm(rw http.ResponseWriter, r *http.Request) {
 	if row, ok := w.adminMembership(rw, r); ok {
 		back := "/projects/" + row.Membership.Key + "/members"
-		w.render(rw, r, http.StatusOK, "member_new", "Add a member", formPage{Action: back, Cancel: back, Project: row.Project})
+		w.renderMemberForm(rw, r, "", formPage{Action: back, Cancel: back, Project: row.Project})
 	}
 }
 
 func (w *Web) adminNewMemberForm(rw http.ResponseWriter, r *http.Request) {
 	if project, ok := w.adminProject(rw, r); ok {
 		back := adminProjectPath(project)
-		w.render(rw, r, http.StatusOK, "member_new", "Add a member", formPage{Action: back + "/members", Cancel: back, Project: project})
+		w.renderMemberForm(rw, r, "", formPage{Action: back + "/members", Cancel: back, Project: project})
 	}
+}
+
+// renderMemberForm shows the Add a member form, with a problem if there is
+// one. It suggests the people the caller could add: everyone on the site
+// administration pages, and elsewhere the people the caller shares another
+// project with.
+func (w *Web) renderMemberForm(rw http.ResponseWriter, r *http.Request, problem string, page formPage) {
+	ctx := r.Context()
+
+	candidates, err := w.Store.MemberCandidates(ctx, db.MemberCandidatesParams{
+		ProjectID: page.Project.ID,
+		ViewerID:  currentUser(ctx).ID,
+		Everyone:  strings.HasPrefix(page.Cancel, "/admin/"),
+	})
+	if err != nil {
+		w.serverError(rw, r, err)
+		return
+	}
+
+	page.Candidates = candidates
+
+	if problem != "" {
+		w.fail(rw, r, "member_new", "Add a member", problem, page)
+		return
+	}
+
+	w.render(rw, r, http.StatusOK, "member_new", "Add a member", page)
 }

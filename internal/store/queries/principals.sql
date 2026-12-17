@@ -283,3 +283,35 @@ WHERE   a.username = u.username || '/agent'
         AND u.kind = 'user'
 ORDER BY u.id
 LIMIT   1;
+
+-- name: MemberCandidates :many
+-- Users to suggest adding to a project, who aren't already in it. A site
+-- administrator sees every user, and anyone else sees the people they share
+-- another project with, including people on other servers.
+SELECT   p.username
+        ,p.display_name
+FROM    principals  p
+WHERE   p.kind = 'user'
+        AND p.disabled_at IS NULL
+        AND NOT EXISTS (
+                SELECT  1
+                FROM    memberships m
+                WHERE   m.project_id = @project_id
+                        AND m.principal_id = p.id
+                        AND m.removed_at IS NULL
+            )
+        AND (
+            @everyone::BOOLEAN
+            OR  EXISTS (
+                    SELECT  1
+                    FROM        memberships mine
+                    INNER JOIN  memberships theirs  ON  theirs.project_id = mine.project_id
+                    WHERE   mine.principal_id = @viewer_id
+                            AND mine.removed_at IS NULL
+                            AND theirs.principal_id = p.id
+                            AND theirs.removed_at IS NULL
+                )
+        )
+ORDER BY p.display_name
+        ,p.username
+LIMIT   500;

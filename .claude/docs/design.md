@@ -476,12 +476,12 @@ Revoking a key, removing or leaving a member, deleting a task, disabling an agen
 | `/account/agents` | Users | List, rename, disable, and enable agents. `/account/agents/new` creates one. |
 | `/projects` | Users | List the user's projects. `/projects/new` creates one. |
 | `/projects/{key}/tasks` | Project members | List the project's tasks, filtered and sorted, or with `view=board` show them in a column per status. `/projects/{key}` leads here, and `/projects/{key}/tasks/new` creates a task. |
-| `/projects/{key}/members` | Project members | List members, and let administrators remove them and change roles. `/projects/{key}/members/new` adds one. |
+| `/projects/{key}/members` | Project members | List members, and let administrators remove them and change roles. `/projects/{key}/members/new` adds one, suggesting people the administrator shares another project with, including people on other servers. |
 | `/projects/{key}/settings` | Project members | Change the key the user sees the project under, and let administrators rename and delete it. |
 | `/admin/users` | Site administrators | List users with their counts. `/admin/users/new` creates one. |
 | `/admin/users/{id}` | Site administrators | Show one user's projects and counts, disable or enable them, grant administration, and generate a reset link. |
 | `/admin/projects` | Site administrators | List every project with counts and members. |
-| `/admin/projects/{id}` | Site administrators | Show one project's members and delete the project. `/admin/projects/{id}/members/new` adds a member. |
+| `/admin/projects/{id}` | Site administrators | Show one project's members and delete the project. `/admin/projects/{id}/members/new` adds a member, suggesting every user. |
 | `/admin/proxy` | Site administrators | Show the connecting address, the forwarding headers, which hops are trusted, and the client address the server resolved. |
 | `/browse/{key}` | Project members | Show one task with its parent, description, child tasks, comments, and attachments, under its project in the sidebar, and move it, assign it, comment, and attach files. `/browse/{key}/edit` edits it, and its Delete button leads to `/browse/{key}/delete`, which asks before deleting. Its Share button leads to `/browse/{key}/shares`, which lists the task's [share links](#sharing), and `/browse/{key}/shares/new` makes one. |
 | `/s/{id}/{token}` | Anyone with a share link | Show the link's preview tags, set the share's cookie, and move to `/shared/{id}`. |

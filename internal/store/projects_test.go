@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -199,5 +200,52 @@ func TestAProjectKeepsAnAdministrator(t *testing.T) {
 
 	if refused != 1 {
 		t.Errorf("%d of two administrators leaving at once were refused, want 1", refused)
+	}
+}
+
+func TestMemberCandidatesAreThePeopleTheCallerKnows(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	createUser(t, f.s, "carol")
+
+	candidates := func(viewer db.Principal, project db.Project, everyone bool) []string {
+		t.Helper()
+
+		rows, err := f.s.MemberCandidates(testutil.Context(t), db.MemberCandidatesParams{ProjectID: project.ID, ViewerID: viewer.ID, Everyone: everyone})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		names := make([]string, 0, len(rows))
+		for _, r := range rows {
+			names = append(names, r.Username)
+		}
+
+		return names
+	}
+
+	// Alice shares OPS with bob, so she can add him to OTHER. She shares
+	// nothing with carol, and agents never appear.
+	if got := candidates(f.alice, f.other, false); !slices.Equal(got, []string{"bob"}) {
+		t.Errorf("alice's candidates for OTHER = %v, want [bob]", got)
+	}
+
+	// Everyone in OPS is already a member.
+	if got := candidates(f.alice, f.ops, false); len(got) != 0 {
+		t.Errorf("alice's candidates for OPS = %v, want none", got)
+	}
+
+	// The site administration pages suggest every user who isn't a member.
+	if got := candidates(f.alice, f.other, true); !slices.Equal(got, []string{"bob", "carol"}) {
+		t.Errorf("every candidate for OTHER = %v, want [bob carol]", got)
+	}
+
+	if err := f.s.RemoveMember(testutil.Context(t), f.ops.ID, f.bob.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := candidates(f.alice, f.other, false); len(got) != 0 {
+		t.Errorf("alice's candidates after bob left OPS = %v, want none", got)
 	}
 }
