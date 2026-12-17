@@ -1046,3 +1046,48 @@ func TestAnUnnamedTokenCantTakeOverARemovedLocalServer(t *testing.T) {
 		t.Errorf("taking over a removed local server's name: status %d, want 409", status)
 	}
 }
+
+func TestAnotherServerReachesALocalServerThroughItsPublicServer(t *testing.T) {
+	t.Parallel()
+
+	a, b := newSite(t), newSite(t)
+	laptop := newSiteWith(t, func(cfg *server.Config) { cfg.Socket = "/nonexistent/agent.sock" })
+	aliceA, _ := signUp(t, a)
+	aliceB, _ := signUp(t, b)
+	alice, _ := signUp(t, laptop)
+
+	connectLocal(t, a, laptop, aliceA, alice)
+
+	// The connected laptop redeems b's token, and b reaches it through a.
+	token := makeToken(t, aliceB, "")
+	alice.expectRedirect(alice.post("/admin/federation/connect", url.Values{"token": {token}}), "/admin/federation")
+
+	if page := aliceB.get("/admin/federation").body; !strings.Contains(page, "<code>dans-laptop</code>") {
+		t.Fatalf("b doesn't list the laptop: %.3000s", page)
+	}
+
+	if page := alice.get("/admin/federation").body; !strings.Contains(page, "<code>"+b.host()+"</code>") {
+		t.Fatalf("the laptop doesn't list b: %.3000s", page)
+	}
+
+	// b's project is shared with the laptop's user, through a.
+	aliceB.expectRedirect(aliceB.post("/projects", url.Values{"key": {"OPS"}, "name": {"Operations"}}), "/projects/OPS/tasks")
+	createIssue(t, b, "Rotate the keys", "To Do", nil)
+	aliceB.expectRedirect(aliceB.post("/projects/OPS/members", url.Values{"username": {"alice@dans-laptop"}}), "/projects/OPS/members")
+
+	accept := find(t, regexpFor(`action="(/invitations/\d+/accept)"`), alice.get("/projects").body)
+	alice.expectRedirect(alice.post(accept, nil), "/projects/OPS/tasks")
+
+	alice.expectRedirect(alice.post("/browse/OPS-1/comments", url.Values{"body": {"From the laptop."}}), "/browse/OPS-1#comment-")
+
+	if page := aliceB.get("/browse/OPS-1").body; !strings.Contains(page, "From the laptop.") {
+		t.Errorf("b doesn't have the laptop's comment: %.3000s", page)
+	}
+
+	aliceB.expectRedirect(aliceB.post("/browse/OPS-1/comments", url.Values{"body": {"From b."}}), "/browse/OPS-1#comment-")
+	b.app.Federation.Deliver(testutil.Context(t))
+
+	if page := alice.get("/browse/OPS-1").body; !strings.Contains(page, "From b.") {
+		t.Errorf("the laptop doesn't have b's comment: %.3000s", page)
+	}
+}

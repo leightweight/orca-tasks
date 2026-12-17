@@ -68,6 +68,9 @@ func (f *Federation) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /federation/redeem", f.redeem)
 	mux.HandleFunc("GET /federation/local/{name}/connect", f.acceptTunnel)
 
+	// Other servers reach a local server connected here through this server.
+	mux.HandleFunc("/federation/local/{name}/{rest...}", f.relay)
+
 	// Files travel as raw bytes rather than inside an activity.
 	mux.HandleFunc("GET /federation/attachments/{id}", f.serveAttachment)
 	mux.HandleFunc("POST /federation/projects/{id}/attachments", f.receiveAttachment)

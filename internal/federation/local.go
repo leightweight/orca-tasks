@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -33,10 +34,6 @@ const (
 	// connection.
 	pingInterval = 30 * time.Second
 
-	// tunnelLimit is the largest message on the connection: a request or
-	// response with a body up to maxBody, base64-encoded inside JSON.
-	tunnelLimit = maxBody*2 + 64<<10
-
 	reconnectMin = time.Second
 	reconnectMax = time.Minute
 )
@@ -53,6 +50,14 @@ func (e *ErrLocalOffline) Error() string {
 var errDisconnected = errors.New("the local server disconnected")
 
 var localNamePattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`)
+
+// bodyLimit is the largest body a request or response on a local server's
+// connection carries: an activity, or an attachment up to the upload limit.
+func (f *Federation) bodyLimit() int64 { return max(maxBody, f.MaxUpload) }
+
+// tunnelLimit is the largest message on the connection: a body up to
+// bodyLimit, base64-encoded inside JSON with its headers.
+func (f *Federation) tunnelLimit() int64 { return f.bodyLimit()*4/3 + 64<<10 }
 
 // localIdentity is how a local server is known once it connects to the
 // public server at hostURL.
@@ -210,7 +215,8 @@ func (f *Federation) Connected(name string) bool { return f.tunnels.get(name) !=
 
 // tunnel is one local server's connection, on the public server.
 type tunnel struct {
-	conn *websocket.Conn
+	conn  *websocket.Conn
+	limit int64
 
 	mu      sync.Mutex
 	next    uint64
@@ -223,60 +229,70 @@ func (t *tunnel) do(req *http.Request) (*http.Response, error) {
 
 	if req.Body != nil {
 		var err error
-		if body, err = io.ReadAll(io.LimitReader(req.Body, maxBody+1)); err != nil {
+		if body, err = io.ReadAll(io.LimitReader(req.Body, t.limit+1)); err != nil {
 			return nil, err
 		}
+	}
 
-		if len(body) > maxBody {
-			return nil, errors.New("the request is too large to send to a local server")
-		}
+	res, err := t.send(req.Context(), tunnelRequest{Method: req.Method, URL: req.URL.String(), Header: req.Header, Body: body})
+	if err != nil {
+		return nil, err
+	}
+
+	return &http.Response{
+		StatusCode: res.Status,
+		Header:     res.Header,
+		Body:       io.NopCloser(bytes.NewReader(res.Body)),
+		Request:    req,
+	}, nil
+}
+
+// send sends a request over the connection and waits for the answer.
+func (t *tunnel) send(ctx context.Context, req tunnelRequest) (tunnelResponse, error) {
+	if int64(len(req.Body)) > t.limit {
+		return tunnelResponse{}, errors.New("the request is too large to send to a local server")
 	}
 
 	answer := make(chan tunnelResponse, 1)
 
 	t.mu.Lock()
 	t.next++
-	id := t.next
+	req.ID = t.next
 
 	if t.waiting == nil {
 		t.waiting = map[uint64]chan tunnelResponse{}
 	}
 
-	t.waiting[id] = answer
+	t.waiting[req.ID] = answer
 	t.mu.Unlock()
 
 	defer func() {
 		t.mu.Lock()
-		delete(t.waiting, id)
+		delete(t.waiting, req.ID)
 		t.mu.Unlock()
 	}()
 
-	frame, err := json.Marshal(tunnelRequest{ID: id, Method: req.Method, URL: req.URL.String(), Header: req.Header, Body: body})
+	frame, err := json.Marshal(req)
 	if err != nil {
-		return nil, err
+		return tunnelResponse{}, err
 	}
 
-	ctx, cancel := context.WithTimeout(req.Context(), RequestTimeout)
+	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
 
 	if err := t.conn.Write(ctx, websocket.MessageText, frame); err != nil {
-		return nil, err
+		return tunnelResponse{}, err
 	}
 
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return tunnelResponse{}, ctx.Err()
 	case res, ok := <-answer:
 		if !ok {
-			return nil, errDisconnected
+			return tunnelResponse{}, errDisconnected
 		}
 
-		return &http.Response{
-			StatusCode: res.Status,
-			Header:     res.Header,
-			Body:       io.NopCloser(bytes.NewReader(res.Body)),
-			Request:    req,
-		}, nil
+		return res, nil
 	}
 }
 
@@ -365,9 +381,9 @@ func (f *Federation) acceptTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conn.SetReadLimit(tunnelLimit)
+	conn.SetReadLimit(f.tunnelLimit())
 
-	t := &tunnel{conn: conn}
+	t := &tunnel{conn: conn, limit: f.bodyLimit()}
 	f.tunnels.add(name, t)
 	defer f.tunnels.remove(name, t)
 
@@ -376,6 +392,68 @@ func (f *Federation) acceptTunnel(w http.ResponseWriter, r *http.Request) {
 
 	err = t.read(context.WithoutCancel(r.Context()))
 	f.Log.Info("local server disconnected", "name", name, "reason", websocket.CloseStatus(err))
+}
+
+// relay passes another server's request for a local server connected here
+// over its connection, and the answer back. The local server checks the
+// request's signature itself, and answers only through its federation
+// routes, so this server doesn't need to know the sender.
+func (f *Federation) relay(w http.ResponseWriter, r *http.Request) {
+	if !f.enabledFor(w, r) {
+		return
+	}
+
+	t := f.tunnels.get(r.PathValue("name"))
+	if t == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorBody{(&ErrLocalOffline{Name: r.PathValue("name")}).Error()})
+		return
+	}
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, f.bodyLimit()+1))
+	if err != nil || int64(len(body)) > f.bodyLimit() {
+		f.fail(w, r, badRequest("the request is too large"))
+		return
+	}
+
+	header := http.Header{}
+
+	for _, name := range []string{"Accept", "Content-Type", "Content-Digest", "Signature", "Signature-Input", targetHeader} {
+		if values := r.Header.Values(name); len(values) > 0 {
+			header[name] = values
+		}
+	}
+
+	res, err := t.send(r.Context(), tunnelRequest{Method: r.Method, URL: f.base() + r.URL.RequestURI(), Header: header, Body: body})
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, errorBody{"the local server didn't answer"})
+		return
+	}
+
+	for _, name := range []string{"Content-Type", "Content-Length", "Content-Disposition"} {
+		if v := res.Header.Get(name); v != "" {
+			w.Header().Set(name, v)
+		}
+	}
+
+	w.WriteHeader(res.Status)
+	_, _ = w.Write(res.Body)
+}
+
+// peerIdentity is how this server knows another by its base URL: by its
+// host, or for a local server, whose URLs are under its public server's, by
+// its name.
+func peerIdentity(base string) (host, kind string) {
+	u, err := url.Parse(base)
+	if err != nil {
+		return "", ""
+	}
+
+	if rest, ok := strings.CutPrefix(u.Path, localPath); ok {
+		name, _, _ := strings.Cut(rest, "/")
+		return name, "local"
+	}
+
+	return u.Host, "server"
 }
 
 // keepConnected keeps a local server's connection to its public server
@@ -446,7 +524,7 @@ func (f *Federation) serveTunnel(ctx context.Context, handler http.Handler) erro
 	}
 	defer func() { _ = conn.CloseNow() }()
 
-	conn.SetReadLimit(tunnelLimit)
+	conn.SetReadLimit(f.tunnelLimit())
 	f.Log.Info("connected to the public server", "host", f.hostURL(), "name", f.Host())
 
 	f.hostUp.Store(true)
@@ -524,7 +602,7 @@ func (f *Federation) answerTunnel(ctx context.Context, handler http.Handler, req
 	r.Header = req.Header
 	r.RequestURI = path
 
-	rec := &recorder{header: http.Header{}, status: http.StatusOK}
+	rec := &recorder{header: http.Header{}, status: http.StatusOK, limit: f.bodyLimit()}
 	handler.ServeHTTP(rec, r)
 
 	return tunnelResponse{ID: req.ID, Status: rec.status, Header: rec.header, Body: rec.body.Bytes()}
@@ -536,6 +614,7 @@ type recorder struct {
 	status int
 	body   bytes.Buffer
 	wrote  bool
+	limit  int64
 }
 
 func (r *recorder) Header() http.Header { return r.header }
@@ -549,7 +628,7 @@ func (r *recorder) WriteHeader(status int) {
 func (r *recorder) Write(p []byte) (int, error) {
 	r.wrote = true
 
-	if r.body.Len()+len(p) > maxBody {
+	if int64(r.body.Len()+len(p)) > r.limit {
 		return 0, errors.New("the response is too large")
 	}
 

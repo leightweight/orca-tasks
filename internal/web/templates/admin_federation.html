@@ -33,15 +33,19 @@
       </table>
       </div>
     </section>
-    {{if not .Data.Local}}
+    {{if or (not .Data.Local) .Data.HostURL}}
     <section class="card">
       <h2>Connect another server</h2>
-      <p>Make a token and send it to a site administrator of the other server, who pastes it on their Federation page. Or paste a token they made here. Either way, the two servers approve each other, and checking the token's key means each knows it reached the right server.</p>
+      <p>Make a token and send it to a site administrator of the other server, who pastes it on their Federation page. Or paste a token they made here. Either way, the two servers approve each other, and checking the token's key means each knows it reached the right server.{{if .Data.Local}} Other servers reach this one through <code>{{.Data.HostURL}}</code>.{{end}}</p>
+      {{if .Data.Local}}
+      <form method="post" action="/admin/federation/tokens" class="inline"><button>Make a token</button></form>
+      {{else}}
       <form method="post" action="/admin/federation/tokens" class="inline">
         <label>Name <input name="name" placeholder="optional" autocomplete="off" pattern="[a-z0-9][a-z0-9\-]*"></label>
         <button>Make a token</button>
       </form>
       <p class="text-light small">The name is only for a server in local mode, which has no address of its own, and goes in its people's addresses here, as in <code>dan@dans-laptop</code>. Leave it empty and that server suggests its own.</p>
+      {{end}}
       {{with .Data.Tokens}}
       <div class="table">
       <table>

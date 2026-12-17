@@ -128,12 +128,18 @@ func (w *Web) deleteToken(rw http.ResponseWriter, r *http.Request) {
 
 // redeemToken uses a federation token from another server.
 func (w *Web) redeemToken(rw http.ResponseWriter, r *http.Request) {
+	linked, err := w.Federation.HostLinked(r.Context())
+	if err != nil {
+		w.serverError(rw, r, err)
+		return
+	}
+
 	if err := w.Federation.Redeem(r.Context(), r.PostFormValue("token")); err != nil {
 		w.redirectError(rw, r, "/admin/federation", capitalize(err.Error())+".")
 		return
 	}
 
-	if w.LocalAgent {
+	if w.LocalAgent && !linked {
 		address := currentUser(r.Context()).Username + "@" + w.Federation.Host()
 		w.redirect(rw, r, "/admin/federation", "Connected to "+w.Federation.HostURL()+". People there can invite you to their projects as "+address+".")
 

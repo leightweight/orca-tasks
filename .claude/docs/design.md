@@ -323,7 +323,7 @@ A server's key ID is its actor URL, and the receiver finds the peer by the base 
 ### Local servers
 
 A server in [local mode](#local-mode) listens only on 127.0.0.1, so it federates by connecting to one public server, with a token from that server.
-A local server can't make tokens, since no server could reach it to redeem one.
+A local server can't make tokens until it connects, since no server could reach it to redeem one.
 It redeems a token like any server, but with no base URL, and the public server knows it by a name: the one in the token, if its site administrator chose one, such as `dans-laptop`, or else the one the local server suggests, which is its machine's host name.
 The public server answers with the name, which the local server keeps for good.
 A local server has no address to prove who it is, so taking the name of one a site administrator removed, which brings back its people and their projects, takes a token that names it.
@@ -335,6 +335,12 @@ It pings every 30 seconds, and reconnects after a drop, waiting from one second 
 Requests the local server makes go to the public server as usual.
 Requests the public server makes to it, such as invitations and new log entries, travel over the connection as signed HTTP requests in JSON frames, and the local server answers them through the same federation routes other servers call.
 A request to a local server that isn't connected fails, and the delivery loop sends its changes when it connects.
+Messages on the connection carry bodies up to the larger of 4 MiB and the upload limit, so attachments travel over it too.
+
+Other servers reach a local server through its public server too.
+The public server relays any request under `/federation/local/{name}/` over the connection and sends back the answer, and the local server checks the request's signature itself.
+Once connected, a local server makes and redeems federation tokens like a public server, at the address it has through its public server.
+Another server knows it by its name, as in `dan@dans-laptop`, and sends it requests through the public server, while the local server sends its own requests straight to the other server.
 The Federation page shows whether each local server, or on a local server the public server, is connected.
 
 A local server's Disconnect button, or removing its public server from its approved servers, ends the link.

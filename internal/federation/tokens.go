@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -88,17 +87,26 @@ func decodeToken(s string) (token, error) {
 
 var errTokenInvalid = forbidden("that token isn't valid; it may have been used, deleted, or expired")
 
-// ErrLocalCantInvite is a local server asked to make a token, which no other
-// server could redeem, since none can reach it.
-var ErrLocalCantInvite = errors.New("other servers can't reach a local server, so it can't make tokens; paste a token from a public server instead")
+// ErrLocalCantInvite is a local server that isn't connected to a public one
+// asked to make a token, which no other server could redeem, since none can
+// reach it.
+var ErrLocalCantInvite = errors.New("other servers can't reach this server until it connects to a public server; " +
+	"paste a token from a public server instead")
 
 // CreateToken makes a federation token that connects one other server, and
 // turns federation on. The name is for a local server that uses it, and can
 // be empty, so the local server suggests its own. The token holds the only
 // copy of its code.
 func (f *Federation) CreateToken(ctx context.Context, creator int64, name string) (string, error) {
+	// A local server is reachable once it connects to a public server,
+	// through that server.
+	if linked, err := f.HostLinked(ctx); err != nil || (f.Local && !linked) {
+		return "", cmpErr(err, ErrLocalCantInvite)
+	}
+
+	// Only a public server gives local servers names.
 	if f.Local {
-		return "", ErrLocalCantInvite
+		name = ""
 	}
 
 	name = strings.ToLower(strings.TrimSpace(name))
@@ -246,12 +254,14 @@ func (f *Federation) approveRedeemer(ctx context.Context, req redeemRequest) (re
 	return answer, nil
 }
 
-// approveServer approves a public server. One approved already with the same
-// key stays approved, so redeeming twice does no harm.
+// approveServer approves a server that proved its address: a public server,
+// or a local server connected to another public server, reached through it.
+// One approved already with the same key stays approved, so redeeming twice
+// does no harm.
 func (f *Federation) approveServer(ctx context.Context, q *db.Queries, base string, key []byte) (db.Peer, error) {
-	u, _ := url.Parse(base)
+	host, kind := peerIdentity(base)
 
-	peer, err := q.InsertPeer(ctx, db.InsertPeerParams{Kind: "server", Host: u.Host, BaseUrl: base, PublicKey: key})
+	peer, err := q.InsertPeer(ctx, db.InsertPeerParams{Kind: kind, Host: host, BaseUrl: base, PublicKey: key})
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return peer, err
 	}
@@ -261,7 +271,7 @@ func (f *Federation) approveServer(ctx context.Context, q *db.Queries, base stri
 		return existing, nil
 	}
 
-	return db.Peer{}, &clientError{http.StatusConflict, u.Host + " is already approved with another key; remove it first"}
+	return db.Peer{}, &clientError{http.StatusConflict, host + " is already approved here, with another address or key; remove it first"}
 }
 
 // approveLocal approves a local server under a name, under this server's
@@ -306,10 +316,18 @@ func (f *Federation) Redeem(ctx context.Context, tokenText string) error {
 		return errors.New("that token is this server's own; paste it on the other server")
 	}
 
+	// A local server's first token connects it to its public server. Once
+	// connected, it redeems others' tokens like a public server, at the
+	// address it has through that server.
+	connecting := false
+
 	if f.Local {
-		if linked, err := f.HostLinked(ctx); err != nil || linked {
-			return cmpErr(err, fmt.Errorf("this server is already connected to %s; disconnect it first", f.hostURL()))
+		linked, err := f.HostLinked(ctx)
+		if err != nil {
+			return err
 		}
+
+		connecting = !linked
 	}
 
 	key, err := f.fetchServerKey(ctx, base)
@@ -323,7 +341,7 @@ func (f *Federation) Redeem(ctx context.Context, tokenText string) error {
 
 	req := redeemRequest{Code: t.Code, PublicKey: f.PublicKey()}
 
-	if f.Local {
+	if connecting {
 		req.Name = cmpOr(t.Name, localName())
 	} else {
 		// The other server reads this one's key, which only answers while
@@ -353,10 +371,10 @@ func (f *Federation) Redeem(ctx context.Context, tokenText string) error {
 		return err
 	}
 
-	u, _ := url.Parse(base)
+	host, kind := peerIdentity(base)
 
 	err = f.Store.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
-		peer, err := q.InsertPeer(ctx, db.InsertPeerParams{Kind: "server", Host: u.Host, BaseUrl: base, PublicKey: key})
+		peer, err := q.InsertPeer(ctx, db.InsertPeerParams{Kind: kind, Host: host, BaseUrl: base, PublicKey: key})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -367,7 +385,7 @@ func (f *Federation) Redeem(ctx context.Context, tokenText string) error {
 			}
 		}
 
-		if f.Local {
+		if connecting {
 			return q.SetLocalIdentity(ctx, db.SetLocalIdentityParams{LocalName: &answer.Name, HostUrl: &base})
 		}
 
@@ -377,7 +395,7 @@ func (f *Federation) Redeem(ctx context.Context, tokenText string) error {
 		return err
 	}
 
-	if f.Local {
+	if connecting {
 		f.identity.Store(localIdentity(base, answer.Name))
 		f.Reconnect()
 	}
@@ -423,7 +441,7 @@ func (f *Federation) sendRedemption(ctx context.Context, base string, req redeem
 		return redeemAnswer{}, err
 	}
 
-	if f.Local && !localNamePattern.MatchString(answer.Name) {
+	if req.Name != "" && !localNamePattern.MatchString(answer.Name) {
 		return redeemAnswer{}, errors.New("the other server didn't say what name it gave this one")
 	}
 
