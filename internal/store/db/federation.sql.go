@@ -261,6 +261,17 @@ func (q *Queries) DismissQueuedChange(ctx context.Context, arg DismissQueuedChan
 	return result.RowsAffected(), nil
 }
 
+const dropQueuedChanges = `-- name: DropQueuedChanges :exec
+DELETE
+FROM    pending_changes
+WHERE   project_id = $1
+`
+
+func (q *Queries) DropQueuedChanges(ctx context.Context, projectID int64) error {
+	_, err := q.db.Exec(ctx, dropQueuedChanges, projectID)
+	return err
+}
+
 const ensureMembership = `-- name: EnsureMembership :one
 INSERT INTO memberships
     (project_id
@@ -351,6 +362,32 @@ func (q *Queries) FollowersBehind(ctx context.Context) ([]FollowersBehindRow, er
 		return nil, err
 	}
 	return items, nil
+}
+
+const forkReplica = `-- name: ForkReplica :exec
+UPDATE  projects
+SET      home_peer_id       = NULL
+        ,home_url           = NULL
+        ,detached_at        = NULL
+        ,detached_reason    = NULL
+        ,mirror             = FALSE
+        ,log_seq            = 0
+        ,next_number        = COALESCE(
+             (
+                SELECT  MAX(i.number)
+                FROM    issues  i
+                WHERE   i.project_id = $1
+             )
+            ,0
+         ) + 1
+WHERE   id = $1
+`
+
+// Makes a replica a project of this server's own, numbering new issues after
+// the ones it has.
+func (q *Queries) ForkReplica(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, forkReplica, id)
+	return err
 }
 
 const getAttachmentByID = `-- name: GetAttachmentByID :one
@@ -1227,6 +1264,18 @@ func (q *Queries) ListenFederation(ctx context.Context) error {
 	return err
 }
 
+const localizeShares = `-- name: LocalizeShares :exec
+UPDATE  shares
+SET     object_url = NULL
+WHERE   project_id = $1
+`
+
+// A forked project's shares are this server's own.
+func (q *Queries) LocalizeShares(ctx context.Context, projectID int64) error {
+	_, err := q.db.Exec(ctx, localizeShares, projectID)
+	return err
+}
+
 const lockHostInvite = `-- name: LockHostInvite :one
 SELECT  id, name, code_hash, created_by, created_at, expires_at, used_at, peer_id
 FROM    host_invites
@@ -1679,6 +1728,25 @@ WHERE   id = $1
 // their author and home. Its replicas stop receiving changes.
 func (q *Queries) RemovePeer(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, removePeer, id)
+	return err
+}
+
+const removeRemoteMembers = `-- name: RemoveRemoteMembers :exec
+UPDATE  memberships
+SET     removed_at = NOW()
+WHERE   project_id = $1
+        AND removed_at IS NULL
+        AND principal_id IN (
+                SELECT  id
+                FROM    principals
+                WHERE   peer_id IS NOT NULL
+            )
+`
+
+// A forked project isn't shared with other servers, so their people leave
+// it. Their work stays theirs.
+func (q *Queries) RemoveRemoteMembers(ctx context.Context, projectID int64) error {
+	_, err := q.db.Exec(ctx, removeRemoteMembers, projectID)
 	return err
 }
 

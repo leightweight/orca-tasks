@@ -830,3 +830,43 @@ func TestLeavingFromAReplica(t *testing.T) {
 		t.Errorf("the replica kept a copy nobody here can see: %v", err)
 	}
 }
+
+func TestForkingACopyWhoseHomeDeletedIt(t *testing.T) {
+	t.Parallel()
+
+	a, _, aliceA, aliceB := sharedProject(t)
+
+	// A live copy can't be forked.
+	if page := aliceB.get("/projects/OPS/settings").body; strings.Contains(page, "/projects/OPS/fork") {
+		t.Errorf("a live copy offers to fork: %.3000s", page)
+	}
+
+	aliceB.expectRedirect(aliceB.post("/projects/OPS/fork", nil), "/projects/OPS/settings")
+
+	if page := aliceB.get("/projects/OPS/settings").body; !strings.Contains(page, "can become a project of its own") {
+		t.Errorf("forking a live copy didn't say why it can't: %.3000s", page)
+	}
+
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/delete", url.Values{"confirm": {"OPS"}}), "/projects")
+
+	eventually(t, "the replica to learn the project was deleted", func() bool {
+		return strings.Contains(aliceB.get("/projects/OPS/settings").body, "/projects/OPS/fork")
+	})
+
+	aliceB.expectRedirect(aliceB.post("/projects/OPS/fork", nil), "/projects/OPS/settings")
+
+	page := aliceB.get("/projects/OPS/settings").body
+	if strings.Contains(page, "home is") || !strings.Contains(page, "Delete project") {
+		t.Errorf("the forked project isn't this server's own: %.3000s", page)
+	}
+
+	if page := aliceB.get("/projects/OPS/members").body; strings.Contains(page, "@"+a.host()) {
+		t.Errorf("the forked project still has the other server's people: %.3000s", page)
+	}
+
+	// New tasks number after the copy's.
+	form := aliceB.get("/projects/OPS/tasks/new").body
+	status := find(t, regexpFor(`<option value="(\d+)"[^>]*>To Do<`), form)
+	task := find(t, regexpFor(`<option value="(\d+)"[^>]*>Task<`), form)
+	aliceB.expectRedirect(aliceB.post("/projects/OPS/tasks", url.Values{"summary": {"Carry on"}, "status": {status}, "type": {task}}), "/browse/OPS-2")
+}

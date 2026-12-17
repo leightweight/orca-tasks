@@ -10,6 +10,13 @@
 </section>
 {{if .Data.Home}}
 <p class="text-light">This project's home is <code>{{.Data.Home}}</code>. This server keeps a copy of it, and its administrators rename or delete it there.{{if .Data.Project.DetachedAt}} This copy is read-only, because it no longer follows its home.{{end}}</p>
+{{if .Data.CanFork}}
+<section class="card">
+  <h2>Keep working on it</h2>
+  <p>{{if .Data.Project.DetachedAt}}<code>{{.Data.Home}}</code> deleted this project{{else}}This server no longer trusts <code>{{.Data.Home}}</code>{{end}}. This copy can become a project of this server's own, with the same tasks, numbers, comments, and history, and you as its administrator.</p>
+  <a class="button" href="/projects/{{.Data.Membership.Key}}/fork">Make it this server's</a>
+</section>
+{{end}}
 {{else if .Data.Admin}}
 <section class="card">
   <h2>Name</h2>

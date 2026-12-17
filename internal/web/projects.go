@@ -167,6 +167,10 @@ type projectPage struct {
 	HostURL  string
 	HostName string
 	Hosted   bool
+
+	// CanFork is whether this copy can become a project of this server's
+	// own, because its home deleted it or is gone.
+	CanFork bool
 }
 
 // Admin reports whether the signed-in user administers the project. A
@@ -422,6 +426,14 @@ func (w *Web) projectSettings(rw http.ResponseWriter, r *http.Request) {
 
 	page := projectPage{Membership: row.Membership, Project: row.Project}
 
+	if store.IsReplica(row.Project) {
+		var err error
+		if page.CanFork, err = w.Store.Forkable(r.Context(), row.Project); err != nil {
+			w.serverError(rw, r, err)
+			return
+		}
+	}
+
 	if page.Admin() {
 		linked, err := w.Federation.HostLinked(r.Context())
 		if err == nil && linked {
@@ -437,6 +449,43 @@ func (w *Web) projectSettings(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	w.render(rw, r, http.StatusOK, "project_settings", "Settings", page)
+}
+
+func (w *Web) confirmFork(rw http.ResponseWriter, r *http.Request) {
+	row, ok := w.membership(rw, r)
+	if !ok {
+		return
+	}
+
+	w.confirm(rw, r, "Make "+row.Project.Name+" a project of this server?", confirmPage{
+		Detail: "This copy becomes a project of its own here, with the same tasks, numbers, comments, and history, and you become its administrator. " +
+			"People on other servers aren't members of it; add them again to share it. " +
+			"It doesn't follow " + homeHost(row.Project) + " anymore, even if that server comes back.",
+		Button: "Make it this server's",
+		Cancel: "/projects/" + row.Membership.Key + "/settings",
+	})
+}
+
+func (w *Web) forkProject(rw http.ResponseWriter, r *http.Request) {
+	row, ok := w.membership(rw, r)
+	if !ok {
+		return
+	}
+
+	back := "/projects/" + row.Membership.Key + "/settings"
+
+	err := w.Store.ForkProject(r.Context(), row.Project.ID, currentUser(r.Context()).ID)
+	if errors.Is(err, store.ErrNotForkable) {
+		w.redirectError(rw, r, back, capitalize(err.Error())+".")
+		return
+	}
+
+	if err != nil {
+		w.serverError(rw, r, err)
+		return
+	}
+
+	w.redirect(rw, r, back, row.Project.Name+" is a project of this server now, and you're its administrator.")
 }
 
 // setHosting starts or stops a mirror of a project on a local server's

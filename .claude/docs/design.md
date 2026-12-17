@@ -431,6 +431,12 @@ A replica's administrators manage other members on the home, so its members page
 When the home removes the last of a server's members, the home stops sending it changes, and its copy stays read-only.
 Deleting a project on its home tells its replicas, which keep their copies read-only too.
 
+A member of a replica whose home deleted the project, or whose home server is no longer approved, can make the copy a project of the server's own from the project's settings.
+It keeps its tasks, numbers, comments, history, attachments, and shares, and numbers new tasks after the highest it has.
+People on other servers leave it, since it isn't shared with them, and the member who forks it becomes an administrator.
+Changes waiting for the old home are dropped, and the project never follows that home again.
+A live copy can't be forked.
+
 ## Accounts
 
 ### First run
@@ -979,7 +985,7 @@ Renovate opens dependency updates weekly.
 - Watchers, issue links other than parents, and editing or deleting comments.
 - Saved filters.
 - Translating JQL to SQL.
-- The rest of [the federation proposal](federation.md): moving or forking a project, and pending issues on a mirror.
+- The rest of [the federation proposal](federation.md): moving a project, and pending issues on a mirror.
 
 ## Open risks
 

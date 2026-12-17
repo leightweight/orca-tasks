@@ -892,3 +892,47 @@ WHERE   state = 'pending'
                 FROM    projects
                 WHERE   home_peer_id = @home_peer_id
             );
+
+-- name: ForkReplica :exec
+-- Makes a replica a project of this server's own, numbering new issues after
+-- the ones it has.
+UPDATE  projects
+SET      home_peer_id       = NULL
+        ,home_url           = NULL
+        ,detached_at        = NULL
+        ,detached_reason    = NULL
+        ,mirror             = FALSE
+        ,log_seq            = 0
+        ,next_number        = COALESCE(
+             (
+                SELECT  MAX(i.number)
+                FROM    issues  i
+                WHERE   i.project_id = @id
+             )
+            ,0
+         ) + 1
+WHERE   id = @id;
+
+-- name: RemoveRemoteMembers :exec
+-- A forked project isn't shared with other servers, so their people leave
+-- it. Their work stays theirs.
+UPDATE  memberships
+SET     removed_at = NOW()
+WHERE   project_id = @project_id
+        AND removed_at IS NULL
+        AND principal_id IN (
+                SELECT  id
+                FROM    principals
+                WHERE   peer_id IS NOT NULL
+            );
+
+-- name: LocalizeShares :exec
+-- A forked project's shares are this server's own.
+UPDATE  shares
+SET     object_url = NULL
+WHERE   project_id = @project_id;
+
+-- name: DropQueuedChanges :exec
+DELETE
+FROM    pending_changes
+WHERE   project_id = @project_id;

@@ -320,3 +320,70 @@ func IsFederationError(err error) bool {
 	return errors.Is(err, ErrReplica) || errors.Is(err, ErrDetached) || errors.Is(err, ErrStale) ||
 		errors.Is(err, ErrHomeUnreachable) || errors.As(err, &rejected)
 }
+
+// ErrNotForkable is forking a project that isn't a replica whose home
+// deleted it or is no longer approved.
+var ErrNotForkable = errors.New("only a copy whose home deleted the project, or whose home server is no longer approved, can become a project of its own")
+
+// Forkable is whether a replica can become a project of this server's own:
+// its home deleted it, or its home server is no longer approved.
+func (s *Store) Forkable(ctx context.Context, project db.Project) (bool, error) {
+	return forkable(ctx, s.Queries, project)
+}
+
+func forkable(ctx context.Context, q *db.Queries, project db.Project) (bool, error) {
+	if project.HomePeerID == nil {
+		return false, nil
+	}
+
+	if project.DetachedReason != nil && *project.DetachedReason == "deleted" {
+		return true, nil
+	}
+
+	peer, err := q.GetPeer(ctx, *project.HomePeerID)
+	if err != nil {
+		return false, err
+	}
+
+	return peer.RemovedAt != nil, nil
+}
+
+// ForkProject makes a replica a project of this server's own, with its
+// tasks, numbers, comments, and history, when its home deleted it or is
+// gone. People on other servers leave it, since it isn't shared with them,
+// and the user who forks it becomes an administrator.
+func (s *Store) ForkProject(ctx context.Context, projectID, userID int64) error {
+	return s.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		project, err := q.GetProject(ctx, projectID)
+		if err != nil {
+			return err
+		}
+
+		ok, err := forkable(ctx, q, project)
+		if err != nil {
+			return err
+		}
+
+		if !ok {
+			return ErrNotForkable
+		}
+
+		if err := q.ForkReplica(ctx, projectID); err != nil {
+			return err
+		}
+
+		if err := q.RemoveRemoteMembers(ctx, projectID); err != nil {
+			return err
+		}
+
+		if err := q.LocalizeShares(ctx, projectID); err != nil {
+			return err
+		}
+
+		if err := q.DropQueuedChanges(ctx, projectID); err != nil {
+			return err
+		}
+
+		return setRole(ctx, q, projectID, userID, RoleAdmin)
+	})
+}
