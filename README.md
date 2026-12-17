@@ -10,6 +10,7 @@ A CLI calls the same API, so Claude Code agents can read and change the same tas
 - API keys can be limited to reading, or to some projects.
 - Attachments are stored as files, and Orca shows attached images inline.
 - Every change to an issue is recorded.
+- Projects can be shared with people on other orca-tasks servers, including someone running a local server on a laptop, and each server keeps a full copy.
 
 The web interface manages accounts, projects, and access.
 It isn't a task board: people work with tasks in Orca, and agents work with them through the CLI.
@@ -132,6 +133,33 @@ Claude then keeps its work in your task list:
 orca-tasks task list 'assignee = currentUser() AND statusCategory != Done'
 orca-tasks task move OPS-12 "In Progress" --comment "Starting on the key rotation."
 ```
+
+## Share projects with other servers
+
+Servers federate, so a project can have members whose accounts are on other orca-tasks servers.
+Each project has a home, the server it was made on, and every other server with a member in it keeps a full copy, so no one server is the only place the data lives.
+Federation is off until a site administrator uses it.
+
+To connect two servers, a site administrator of one opens the Federation page under Admin and makes a token, then sends it to a site administrator of the other.
+They paste it on their Federation page.
+The token works once, within a week, and the two servers then approve each other.
+
+People on the other server are invited by name and server, as in `dan@tasks.example.org`, from a project's Add a member page.
+They accept on their own server, which downloads the project, and from then on they work on it there.
+Comments and edits made while the home server is unreachable wait and go through when it's back.
+
+### A local server
+
+Someone running `orca-tasks serve --local` connects to a public server the same way: they paste a token from that server on their local server's Federation page.
+The token can name their server, such as `dans-laptop`, and otherwise it suggests its machine's name.
+Their server keeps a connection open to the public server while it runs, so nothing has to reach their machine, and their people are known as `name@dans-laptop` on the public server.
+Once connected, it can connect to other public servers too, which reach it through the first one.
+
+A local server's project can be hosted on its public server from the project's settings, so the public server keeps a copy while the laptop is off and serves its share links.
+A project can also move its home to a public server that keeps a copy and has an administrator of the project, such as a laptop's project moving to a server that stays on.
+
+The proxy in front of a public server has to pass WebSocket connections to `/federation/local/`, and both servers' clocks must be within a minute of each other, since requests between servers are signed and expire.
+The [design doc](.claude/docs/design.md#federation) describes how it works.
 
 ## Update
 
