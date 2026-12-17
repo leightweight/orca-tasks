@@ -111,7 +111,7 @@ func (f *Federation) Deliver(ctx context.Context) {
 		return
 	}
 
-	behind, err := f.Store.FollowersBehind(ctx)
+	behind, err := f.Store.FollowersBehind(ctx, nil)
 	if err != nil {
 		if ctx.Err() == nil {
 			f.Log.Error("finding replicas to update", "error", err)
@@ -130,7 +130,7 @@ func (f *Federation) Deliver(ctx context.Context) {
 // deliverProject is Deliver for one project's followers. It stays quiet when
 // its context ends, since a move gives it only so long.
 func (f *Federation) deliverProject(ctx context.Context, projectID int64) {
-	behind, err := f.Store.ProjectFollowersBehind(ctx, projectID)
+	behind, err := f.Store.FollowersBehind(ctx, &projectID)
 	if err != nil {
 		if ctx.Err() == nil {
 			f.Log.Warn("finding replicas to update", "project", projectID, "error", err)
@@ -140,7 +140,7 @@ func (f *Federation) deliverProject(ctx context.Context, projectID int64) {
 	}
 
 	for _, follower := range behind {
-		if err := f.deliver(ctx, db.FollowersBehindRow(follower)); err != nil && ctx.Err() == nil {
+		if err := f.deliver(ctx, follower); err != nil && ctx.Err() == nil {
 			f.Log.Warn("sending changes to a replica", "peer", follower.Host, "project", follower.ProjectID, "error", err)
 		}
 	}

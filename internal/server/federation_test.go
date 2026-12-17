@@ -1499,3 +1499,45 @@ func TestRetryingAMoveWhoseAnswerWasLost(t *testing.T) {
 		t.Errorf("b doesn't have a's comment after the retried move: %.3000s", mainOf(page))
 	}
 }
+
+func TestAnOldHomesChangesAfterALostMoveAreRefusedNotLost(t *testing.T) {
+	t.Parallel()
+
+	a, b, aliceA, _ := sharedProject(t)
+
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/members/"+url.PathEscape("alice@"+b.host())+"/role", url.Values{"role": {"admin"}}), "/projects/OPS/members")
+	a.app.Federation.Deliver(testutil.Context(t))
+
+	move := find(t, regexpFor(`href="(/projects/OPS/move/\d+)"`), aliceA.get("/projects/OPS/settings").body)
+
+	transport := a.app.Federation.Client.Transport
+	a.app.Federation.Client.Transport = lostAnswer{next: transport}
+	aliceA.expectRedirect(aliceA.post(move, nil), "/projects/OPS/settings")
+	a.app.Federation.Client.Transport = transport
+
+	// a still thinks it's the home and takes a change, which b refuses
+	// rather than dropping, so it stays undelivered on a.
+	aliceA.expectRedirect(aliceA.post("/browse/OPS-1/comments", url.Values{"body": {"Only on a."}}), "/browse/OPS-1#comment-")
+	a.app.Federation.Deliver(testutil.Context(t))
+
+	owner, err := a.store.GetPrincipalByUsername(testutil.Context(t), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home, err := a.store.GetMembershipByKey(testutil.Context(t), db.GetMembershipByKeyParams{PrincipalID: owner.ID, Key: "OPS"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if lagging, err := a.store.LaggingFollowers(testutil.Context(t), home.Project.ID); err != nil || len(lagging) != 1 {
+		t.Errorf("b's refusal counted as delivered: lagging %v, %v", lagging, err)
+	}
+
+	// Retrying the move now refuses too, and says the copies split.
+	aliceA.expectRedirect(aliceA.post(move, nil), "/projects/OPS/settings")
+
+	if page := aliceA.get("/projects/OPS/settings").body; !strings.Contains(page, "fork one of the copies") || !strings.Contains(page, "Delete project") {
+		t.Errorf("retrying after the copies split didn't refuse: %.3000s", mainOf(page))
+	}
+}

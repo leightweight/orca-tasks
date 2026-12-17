@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -119,6 +120,10 @@ func (f *Federation) MoveProject(ctx context.Context, project db.Project, peerID
 				return err
 			}
 		}
+
+		// The new home checks for itself that it has every change, and says
+		// why when it doesn't, so only the other replicas count here.
+		lagging = slices.DeleteFunc(lagging, func(host string) bool { return host == to.Host })
 
 		if len(lagging) > 0 {
 			return fmt.Errorf("%s hasn't received every change yet, so the project can't move until it has; try again once it's reachable", strings.Join(lagging, ", "))

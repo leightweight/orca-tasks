@@ -59,7 +59,9 @@ func TestAChangeWaitingOnAMoveFindsItMoved(t *testing.T) {
 		done <- err
 	}()
 
-	// Wait until the comment waits for the lock.
+	// Wait until the comment waits for the lock. Postgres has no
+	// notification for that, so this polls, bounded by the step's deadline,
+	// rather than sleeping a fixed time as the testing rules forbid.
 	deadline := testutil.Context(t)
 
 	for {

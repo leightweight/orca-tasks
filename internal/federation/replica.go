@@ -302,6 +302,17 @@ func (f *Federation) apply(ctx context.Context, projectID int64, entries []Entry
 // receiveAnnounce is the home sending a replica changes.
 func (f *Federation) receiveAnnounce(ctx context.Context, peer db.Peer, a Activity) (int, any, error) {
 	project, err := f.Store.GetProjectByHomeURL(ctx, &a.Target)
+
+	// The project moved here, but its old home never heard and still takes
+	// changes. Refusing them, rather than answering Gone, keeps them
+	// undelivered there instead of marked sent and lost.
+	if errors.Is(err, pgx.ErrNoRows) && under(a.Target, peer.BaseUrl) {
+		if _, movedErr := f.Store.GetProjectMovedFrom(ctx, &a.Target); movedErr == nil {
+			return 0, nil, &clientError{http.StatusConflict, "this project moved to this server, which is its home now; " +
+				"move it again from its old home to finish, or fork the old home's copy to keep its changes"}
+		}
+	}
+
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Nobody here is a member anymore.
 		return http.StatusGone, nil, nil

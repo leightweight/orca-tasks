@@ -483,7 +483,10 @@ INNER JOIN  projects            p   ON  p.id = f.project_id
 INNER JOIN  peers               pe  ON  pe.id = f.peer_id
 WHERE   f.delivered_seq < p.log_seq
         AND pe.removed_at IS NULL
-        AND pe.base_url IS NOT NULL
+        AND (
+            $1::BIGINT IS NULL
+            OR  f.project_id = $1
+        )
 `
 
 type FollowersBehindRow struct {
@@ -494,9 +497,10 @@ type FollowersBehindRow struct {
 	Host         string
 }
 
-// The replicas that haven't received a project's latest changes.
-func (q *Queries) FollowersBehind(ctx context.Context) ([]FollowersBehindRow, error) {
-	rows, err := q.db.Query(ctx, followersBehind)
+// The replicas that haven't received a project's latest changes, for every
+// project or for one.
+func (q *Queries) FollowersBehind(ctx context.Context, projectID *int64) ([]FollowersBehindRow, error) {
+	rows, err := q.db.Query(ctx, followersBehind, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -1619,22 +1623,6 @@ func (q *Queries) LockReplica(ctx context.Context, id int64) (Project, error) {
 	return i, err
 }
 
-const lockWaiters = `-- name: LockWaiters :one
-SELECT  COUNT(*)
-FROM    pg_catalog.pg_stat_activity
-WHERE   datname = current_database()
-        AND wait_event_type = 'Lock'
-`
-
-// How many of this database's sessions wait for a lock, so a test can tell
-// when a change waits for a project that is moving.
-func (q *Queries) LockWaiters(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, lockWaiters)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const loggedOrigin = `-- name: LoggedOrigin :one
 SELECT  EXISTS (
             SELECT  1
@@ -1869,55 +1857,6 @@ func (q *Queries) ProjectFollowers(ctx context.Context, projectID int64) ([]Peer
 			&i.CreatedAt,
 			&i.LastContactAt,
 			&i.RemovedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const projectFollowersBehind = `-- name: ProjectFollowersBehind :many
-SELECT   f.project_id
-        ,f.peer_id
-        ,f.delivered_seq
-        ,pe.base_url
-        ,pe.host
-FROM        project_followers   f
-INNER JOIN  projects            p   ON  p.id = f.project_id
-INNER JOIN  peers               pe  ON  pe.id = f.peer_id
-WHERE   f.project_id = $1
-        AND f.delivered_seq < p.log_seq
-        AND pe.removed_at IS NULL
-`
-
-type ProjectFollowersBehindRow struct {
-	ProjectID    int64
-	PeerID       int64
-	DeliveredSeq int64
-	BaseUrl      string
-	Host         string
-}
-
-// FollowersBehind for one project.
-func (q *Queries) ProjectFollowersBehind(ctx context.Context, projectID int64) ([]ProjectFollowersBehindRow, error) {
-	rows, err := q.db.Query(ctx, projectFollowersBehind, projectID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ProjectFollowersBehindRow{}
-	for rows.Next() {
-		var i ProjectFollowersBehindRow
-		if err := rows.Scan(
-			&i.ProjectID,
-			&i.PeerID,
-			&i.DeliveredSeq,
-			&i.BaseUrl,
-			&i.Host,
 		); err != nil {
 			return nil, err
 		}

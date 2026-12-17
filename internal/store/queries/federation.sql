@@ -253,7 +253,8 @@ ORDER BY seq
 LIMIT   @max_entries;
 
 -- name: FollowersBehind :many
--- The replicas that haven't received a project's latest changes.
+-- The replicas that haven't received a project's latest changes, for every
+-- project or for one.
 SELECT   f.project_id
         ,f.peer_id
         ,f.delivered_seq
@@ -264,21 +265,10 @@ INNER JOIN  projects            p   ON  p.id = f.project_id
 INNER JOIN  peers               pe  ON  pe.id = f.peer_id
 WHERE   f.delivered_seq < p.log_seq
         AND pe.removed_at IS NULL
-        AND pe.base_url IS NOT NULL;
-
--- name: ProjectFollowersBehind :many
--- FollowersBehind for one project.
-SELECT   f.project_id
-        ,f.peer_id
-        ,f.delivered_seq
-        ,pe.base_url
-        ,pe.host
-FROM        project_followers   f
-INNER JOIN  projects            p   ON  p.id = f.project_id
-INNER JOIN  peers               pe  ON  pe.id = f.peer_id
-WHERE   f.project_id = @project_id
-        AND f.delivered_seq < p.log_seq
-        AND pe.removed_at IS NULL;
+        AND (
+            sqlc.narg(project_id)::BIGINT IS NULL
+            OR  f.project_id = sqlc.narg(project_id)
+        );
 
 -- name: SetDelivered :exec
 UPDATE  project_followers
@@ -1198,11 +1188,3 @@ DELETE
 FROM    projects
 WHERE   home_peer_id IS NOT NULL
         AND starts_with(home_url, @home_url::TEXT || '#replaced-');
-
--- name: LockWaiters :one
--- How many of this database's sessions wait for a lock, so a test can tell
--- when a change waits for a project that is moving.
-SELECT  COUNT(*)
-FROM    pg_catalog.pg_stat_activity
-WHERE   datname = current_database()
-        AND wait_event_type = 'Lock';
