@@ -354,8 +354,11 @@ func (f *Federation) splitRefusal(ctx context.Context, peer db.Peer, a Activity)
 		}
 	}
 
-	if a.MovedFrom != "" && under(a.Target, peer.BaseUrl) {
-		if own, err := f.localProject(ctx, a.MovedFrom); err == nil && own.HomePeerID == nil {
+	// Only the server this one tried to move the project to can say it took
+	// it, so another server can't claim a project it has nothing to do with.
+	if a.MovedFrom != "" {
+		own, err := f.localProject(ctx, a.MovedFrom)
+		if err == nil && own.HomePeerID == nil && believeSplit(own, peer, a.Target) {
 			return f.refuseAsOldHome(ctx, own, a.Target, peer)
 		}
 	}

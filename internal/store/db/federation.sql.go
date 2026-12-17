@@ -157,6 +157,7 @@ UPDATE  projects
 SET      home_peer_id   = $1
         ,home_url       = $2
         ,mirror         = FALSE
+        ,moving_to      = NULL
 WHERE   id = $3
 `
 
@@ -188,6 +189,53 @@ type BumpNextNumberParams struct {
 // numbers new issues after them.
 func (q *Queries) BumpNextNumber(ctx context.Context, arg BumpNextNumberParams) error {
 	_, err := q.db.Exec(ctx, bumpNextNumber, arg.NextNumber, arg.ID)
+	return err
+}
+
+const carryQueuedChanges = `-- name: CarryQueuedChanges :exec
+UPDATE  pending_changes pc
+SET      project_id = $1
+        ,issue_id   = (
+            SELECT  ni.id
+            FROM        issues  oi
+            INNER JOIN  issues  ni  ON  ni.number = oi.number
+                                    AND ni.project_id = $1
+            WHERE   oi.id = pc.issue_id
+         )
+        ,share_id   = (
+            SELECT  ns.id
+            FROM        shares  os
+            INNER JOIN  shares  ns  ON  ns.object_url = os.object_url
+                                    AND ns.project_id = $1
+            WHERE   os.id = pc.share_id
+         )
+        ,state      = 'rejected'
+        ,reason     = $2
+WHERE   pc.project_id = $3
+        AND (
+            pc.principal_id IS NOT NULL
+            OR  EXISTS (
+                    SELECT  1
+                    FROM        shares  os
+                    INNER JOIN  shares  ns  ON  ns.object_url = os.object_url
+                                            AND ns.project_id = $1
+                    WHERE   os.id = pc.share_id
+                )
+        )
+`
+
+type CarryQueuedChangesParams struct {
+	ToProject   int64
+	Reason      *string
+	FromProject int64
+}
+
+// Moves a replaced copy's waiting changes to the fresh copy as not delivered,
+// so their authors still see what they wrote. A change follows its issue by
+// number, and a guest's its share by URL; a guest's whose share the fresh
+// copy lacks goes with the old copy.
+func (q *Queries) CarryQueuedChanges(ctx context.Context, arg CarryQueuedChangesParams) error {
+	_, err := q.db.Exec(ctx, carryQueuedChanges, arg.ToProject, arg.Reason, arg.FromProject)
 	return err
 }
 
@@ -909,7 +957,7 @@ func (q *Queries) GetPrincipalByActor(ctx context.Context, actorUrl *string) (Pr
 }
 
 const getProjectByHomeURL = `-- name: GetProjectByHomeURL :one
-SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id
+SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id, moving_to
 FROM    projects
 WHERE   home_url = $1
 `
@@ -933,12 +981,13 @@ func (q *Queries) GetProjectByHomeURL(ctx context.Context, homeUrl *string) (Pro
 		&i.MovedAtSeq,
 		&i.SplitWith,
 		&i.SplitPeerID,
+		&i.MovingTo,
 	)
 	return i, err
 }
 
 const getProjectMovedFrom = `-- name: GetProjectMovedFrom :one
-SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id
+SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id, moving_to
 FROM    projects
 WHERE   moved_from = $1
         AND home_peer_id IS NULL
@@ -964,6 +1013,7 @@ func (q *Queries) GetProjectMovedFrom(ctx context.Context, movedFrom *string) (P
 		&i.MovedAtSeq,
 		&i.SplitWith,
 		&i.SplitPeerID,
+		&i.MovingTo,
 	)
 	return i, err
 }
@@ -1242,7 +1292,7 @@ VALUES
     ,$4
     ,$5)
 RETURNING
-    id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id
+    id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id, moving_to
 `
 
 type InsertReplicaParams struct {
@@ -1278,6 +1328,7 @@ func (q *Queries) InsertReplica(ctx context.Context, arg InsertReplicaParams) (P
 		&i.MovedAtSeq,
 		&i.SplitWith,
 		&i.SplitPeerID,
+		&i.MovingTo,
 	)
 	return i, err
 }
@@ -1590,7 +1641,7 @@ func (q *Queries) LockFederationToken(ctx context.Context, codeHash []byte) (Fed
 }
 
 const lockHomeProject = `-- name: LockHomeProject :one
-SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id
+SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id, moving_to
 FROM    projects
 WHERE   id = $1
         AND home_peer_id IS NULL
@@ -1619,12 +1670,13 @@ func (q *Queries) LockHomeProject(ctx context.Context, id int64) (Project, error
 		&i.MovedAtSeq,
 		&i.SplitWith,
 		&i.SplitPeerID,
+		&i.MovingTo,
 	)
 	return i, err
 }
 
 const lockReplica = `-- name: LockReplica :one
-SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id
+SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id, moving_to
 FROM    projects
 WHERE   id = $1
 FOR UPDATE
@@ -1650,6 +1702,7 @@ func (q *Queries) LockReplica(ctx context.Context, id int64) (Project, error) {
 		&i.MovedAtSeq,
 		&i.SplitWith,
 		&i.SplitPeerID,
+		&i.MovingTo,
 	)
 	return i, err
 }
@@ -2853,6 +2906,24 @@ func (q *Queries) SetLogSeq(ctx context.Context, arg SetLogSeqParams) error {
 	return err
 }
 
+const setMovingTo = `-- name: SetMovingTo :exec
+UPDATE  projects
+SET     moving_to = $1
+WHERE   id = $2
+`
+
+type SetMovingToParams struct {
+	MovingTo *int64
+	ID       int64
+}
+
+// Records the server a home is about to move a project to, before it asks,
+// so it can believe that server if the project ends up with two homes.
+func (q *Queries) SetMovingTo(ctx context.Context, arg SetMovingToParams) error {
+	_, err := q.db.Exec(ctx, setMovingTo, arg.MovingTo, arg.ID)
+	return err
+}
+
 const setProjectMirror = `-- name: SetProjectMirror :exec
 UPDATE  projects
 SET     mirror = $1
@@ -3211,6 +3282,7 @@ SET      name           = name || $1::TEXT
         ,split_peer_id  = NULL
         ,moved_from     = NULL
         ,moved_at_seq   = NULL
+        ,moving_to      = NULL
 WHERE   id = $2
         AND home_peer_id IS NULL
 `

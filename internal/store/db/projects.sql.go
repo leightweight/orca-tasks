@@ -90,7 +90,7 @@ func (q *Queries) GetMembership(ctx context.Context, arg GetMembershipParams) (M
 
 const getMembershipByKey = `-- name: GetMembershipByKey :one
 SELECT   m.id, m.project_id, m.principal_id, m.role, m.key, m.created_at, m.removed_at
-        ,p.id, p.key, p.name, p.next_number, p.created_at, p.home_peer_id, p.home_url, p.log_seq, p.detached_at, p.detached_reason, p.mirror, p.moved_from, p.moved_at_seq, p.split_with, p.split_peer_id
+        ,p.id, p.key, p.name, p.next_number, p.created_at, p.home_peer_id, p.home_url, p.log_seq, p.detached_at, p.detached_reason, p.mirror, p.moved_from, p.moved_at_seq, p.split_with, p.split_peer_id, p.moving_to
 FROM        memberships m
 INNER JOIN  projects    p   ON  p.id = m.project_id
 WHERE   m.principal_id = $1
@@ -135,12 +135,13 @@ func (q *Queries) GetMembershipByKey(ctx context.Context, arg GetMembershipByKey
 		&i.Project.MovedAtSeq,
 		&i.Project.SplitWith,
 		&i.Project.SplitPeerID,
+		&i.Project.MovingTo,
 	)
 	return i, err
 }
 
 const getProject = `-- name: GetProject :one
-SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id
+SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id, moving_to
 FROM    projects
 WHERE   id = $1
 `
@@ -164,6 +165,7 @@ func (q *Queries) GetProject(ctx context.Context, id int64) (Project, error) {
 		&i.MovedAtSeq,
 		&i.SplitWith,
 		&i.SplitPeerID,
+		&i.MovingTo,
 	)
 	return i, err
 }
@@ -176,7 +178,7 @@ VALUES
     ($1
     ,$2)
 RETURNING
-    id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id
+    id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq, split_with, split_peer_id, moving_to
 `
 
 type InsertProjectParams struct {
@@ -203,12 +205,13 @@ func (q *Queries) InsertProject(ctx context.Context, arg InsertProjectParams) (P
 		&i.MovedAtSeq,
 		&i.SplitWith,
 		&i.SplitPeerID,
+		&i.MovingTo,
 	)
 	return i, err
 }
 
 const listAllProjects = `-- name: ListAllProjects :many
-SELECT   p.id, p.key, p.name, p.next_number, p.created_at, p.home_peer_id, p.home_url, p.log_seq, p.detached_at, p.detached_reason, p.mirror, p.moved_from, p.moved_at_seq, p.split_with, p.split_peer_id
+SELECT   p.id, p.key, p.name, p.next_number, p.created_at, p.home_peer_id, p.home_url, p.log_seq, p.detached_at, p.detached_reason, p.mirror, p.moved_from, p.moved_at_seq, p.split_with, p.split_peer_id, p.moving_to
         ,(
             SELECT  COUNT(*)
             FROM    issues  i
@@ -261,6 +264,7 @@ func (q *Queries) ListAllProjects(ctx context.Context) ([]ListAllProjectsRow, er
 			&i.Project.MovedAtSeq,
 			&i.Project.SplitWith,
 			&i.Project.SplitPeerID,
+			&i.Project.MovingTo,
 			&i.Issues,
 			&i.Members,
 		); err != nil {
@@ -337,7 +341,7 @@ func (q *Queries) ListMembers(ctx context.Context, projectID int64) ([]ListMembe
 
 const listMyProjects = `-- name: ListMyProjects :many
 SELECT   m.id, m.project_id, m.principal_id, m.role, m.key, m.created_at, m.removed_at
-        ,p.id, p.key, p.name, p.next_number, p.created_at, p.home_peer_id, p.home_url, p.log_seq, p.detached_at, p.detached_reason, p.mirror, p.moved_from, p.moved_at_seq, p.split_with, p.split_peer_id
+        ,p.id, p.key, p.name, p.next_number, p.created_at, p.home_peer_id, p.home_url, p.log_seq, p.detached_at, p.detached_reason, p.mirror, p.moved_from, p.moved_at_seq, p.split_with, p.split_peer_id, p.moving_to
         ,(
             SELECT  COUNT(*)
             FROM    issues  i
@@ -397,6 +401,7 @@ func (q *Queries) ListMyProjects(ctx context.Context, principalID int64) ([]List
 			&i.Project.MovedAtSeq,
 			&i.Project.SplitWith,
 			&i.Project.SplitPeerID,
+			&i.Project.MovingTo,
 			&i.Issues,
 			&i.Members,
 		); err != nil {

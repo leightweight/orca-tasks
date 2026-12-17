@@ -474,10 +474,15 @@ The new home remembers the project's URL at the old home and the change it took 
 If the old home took changes since, the project has two homes.
 Each refuses the changes the other sends, rather than answering that it has no such project, so neither counts them as delivered and loses them, and the refusal names the refusing server's project, so each records the split and stops sending to the other.
 The new home finds the old home's changes by the URL it moved from, and the old home finds the new home's by the URL the new home's announcements say the project moved from.
+Only a server that can have taken the project is believed: the old home records the server it's moving a project to before it asks, and clears it when the move finishes or that server refuses outright, and it believes a split only from that server, for a project URL on it; the new home believes one only from the server the project moved from.
+So an approved server can't claim a project it was never asked to take, and the old home never downloads from a URL another server chose.
 The old home's settings show the split with "Keep {new home}'s version", and the new home's say its administrators settle it there.
+Both project's task lists tell every member the project has two homes and that changes don't reach the other until it's settled.
 Keeping the new home's version downloads it, so a failure changes nothing, then makes the old home's version a separate project, named with " (this server's copy)", with its own people and its changes since the move.
 The new home's version takes the keys this server's people knew the project by, and the separate project takes new ones.
 The servers that followed the old home download the new home's version fresh, since they have the old home's changes, which the new home's log doesn't, and keep their keys too.
+Their changes that waited for the old home move to the fresh copy as not delivered, so their authors still see them.
+Share links stay with the version they were made on: guests' links on the old home show its separate project, and the fresh copy's shares have links of their own.
 The new home stops noting the split when the old home downloads its version.
 
 A fresh copy that replaces an old one, when someone rejoins a project, keeps the old copy's keys the same way.

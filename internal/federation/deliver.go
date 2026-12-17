@@ -173,7 +173,7 @@ func (f *Federation) deliver(ctx context.Context, follower db.FollowersBehindRow
 
 		// The follower acts as this project's home too. Its refusal records
 		// the split, which stops the deliveries until it's settled.
-		if f.noticeSplit(ctx, follower.ProjectID, follower.PeerID, err) {
+		if f.noticeSplit(ctx, follower.ProjectID, db.Peer{ID: follower.PeerID, BaseUrl: follower.BaseUrl, Host: follower.Host}, err) {
 			return nil
 		}
 

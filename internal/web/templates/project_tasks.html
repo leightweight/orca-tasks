@@ -3,6 +3,7 @@
 {{define "content"}}
 {{$d := .Data}}
 {{$f := .Data.Filters}}
+{{with .Data.SplitWith}}<div role="alert" data-variant="warning">This project has two homes, this server and <code>{{.}}</code>, after a move that didn't finish, so changes made on either don't reach the other until {{if $d.Stepping}}an administrator here settles it in the project's settings{{else}}<code>{{.}}</code>'s administrators settle it{{end}}.</div>{{end}}
 {{with .Data.Waiting}}<section class="card">{{template "waiting" dict "Changes" . "Home" $d.Home "Action" (print "/projects/" $d.Membership.Key "/waiting/")}}</section>{{end}}
 <section class="card">
   <header class="card-header">

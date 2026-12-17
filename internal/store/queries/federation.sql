@@ -1129,6 +1129,7 @@ UPDATE  projects
 SET      home_peer_id   = @home_peer_id
         ,home_url       = @home_url
         ,mirror         = FALSE
+        ,moving_to      = NULL
 WHERE   id = @id;
 
 -- name: DropProjectFollowing :exec
@@ -1221,5 +1222,48 @@ SET      name           = name || @suffix::TEXT
         ,split_peer_id  = NULL
         ,moved_from     = NULL
         ,moved_at_seq   = NULL
+        ,moving_to      = NULL
 WHERE   id = @id
         AND home_peer_id IS NULL;
+
+-- name: SetMovingTo :exec
+-- Records the server a home is about to move a project to, before it asks,
+-- so it can believe that server if the project ends up with two homes.
+UPDATE  projects
+SET     moving_to = sqlc.narg(moving_to)
+WHERE   id = @id;
+
+-- name: CarryQueuedChanges :exec
+-- Moves a replaced copy's waiting changes to the fresh copy as not delivered,
+-- so their authors still see what they wrote. A change follows its issue by
+-- number, and a guest's its share by URL; a guest's whose share the fresh
+-- copy lacks goes with the old copy.
+UPDATE  pending_changes pc
+SET      project_id = @to_project
+        ,issue_id   = (
+            SELECT  ni.id
+            FROM        issues  oi
+            INNER JOIN  issues  ni  ON  ni.number = oi.number
+                                    AND ni.project_id = @to_project
+            WHERE   oi.id = pc.issue_id
+         )
+        ,share_id   = (
+            SELECT  ns.id
+            FROM        shares  os
+            INNER JOIN  shares  ns  ON  ns.object_url = os.object_url
+                                    AND ns.project_id = @to_project
+            WHERE   os.id = pc.share_id
+         )
+        ,state      = 'rejected'
+        ,reason     = @reason
+WHERE   pc.project_id = @from_project
+        AND (
+            pc.principal_id IS NOT NULL
+            OR  EXISTS (
+                    SELECT  1
+                    FROM        shares  os
+                    INNER JOIN  shares  ns  ON  ns.object_url = os.object_url
+                                            AND ns.project_id = @to_project
+                    WHERE   os.id = pc.share_id
+                )
+        );

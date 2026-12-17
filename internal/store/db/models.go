@@ -207,6 +207,7 @@ type Project struct {
 	MovedAtSeq     *int64
 	SplitWith      *string
 	SplitPeerID    *int64
+	MovingTo       *int64
 }
 
 type ProjectFollower struct {

@@ -61,16 +61,44 @@ func (f *Federation) refuseAsOldHome(ctx context.Context, project db.Project, ne
 	}
 }
 
-// noticeSplit records a split another server reported in refusing a change.
-func (f *Federation) noticeSplit(ctx context.Context, projectID int64, peerID int64, err error) bool {
+// noticeSplit records a split another server reported in refusing a change,
+// if it can be believed: the project moved from that server to this one, or
+// this one tried to move it there, and the project it names is on that
+// server. Anything else is ignored, so an approved server can't claim a
+// project it has nothing to do with.
+func (f *Federation) noticeSplit(ctx context.Context, projectID int64, peer db.Peer, err error) bool {
 	var remote *RemoteError
 	if !errors.As(err, &remote) || remote.SplitWith == "" {
 		return false
 	}
 
-	f.recordSplit(ctx, projectID, remote.SplitWith, peerID)
+	project, perr := f.Store.GetProject(ctx, projectID)
+	if perr != nil {
+		return false
+	}
+
+	if !believeSplit(project, peer, remote.SplitWith) {
+		f.Log.Warn("ignoring a claim that a project has two homes", "project", projectID, "peer", peer.Host)
+		return false
+	}
+
+	f.recordSplit(ctx, projectID, remote.SplitWith, peer.ID)
 
 	return true
+}
+
+// believeSplit is whether a server's claim to be a project's other home
+// holds: this server tried to move the project there, or the project moved
+// here from there, and the claimed project is on that server.
+func believeSplit(project db.Project, peer db.Peer, otherProject string) bool {
+	if !under(otherProject, peer.BaseUrl+"/federation/projects") {
+		return false
+	}
+
+	movingThere := project.MovingTo != nil && *project.MovingTo == peer.ID
+	movedFromThere := project.MovedFrom != nil && under(*project.MovedFrom, peer.BaseUrl)
+
+	return movingThere || movedFromThere
 }
 
 // KeepOtherVersion settles a split on the old home: the other home's version
@@ -90,6 +118,10 @@ func (f *Federation) KeepOtherVersion(ctx context.Context, project db.Project) e
 
 	if peer.RemovedAt != nil {
 		return fmt.Errorf("%s is no longer an approved server", peer.Host)
+	}
+
+	if !believeSplit(project, peer, *project.SplitWith) {
+		return fmt.Errorf("%s's claim to be the project's home doesn't hold", peer.Host)
 	}
 
 	followers, err := f.Store.ProjectFollowers(ctx, project.ID)
@@ -167,6 +199,15 @@ func (f *Federation) resync(ctx context.Context, old db.Project, to db.Peer, pro
 
 	if err := f.Store.SwapKeys(ctx, old.ID, fresh.ID); err != nil {
 		f.Log.Warn("keeping a project's keys for a fresh copy", "project", fresh.ID, "error", err)
+	}
+
+	// Changes that waited for the old home never reach it now, so they
+	// move to the fresh copy as not delivered, where their authors see them.
+	if err := f.Store.CarryQueuedChanges(ctx, db.CarryQueuedChangesParams{
+		FromProject: old.ID, ToProject: fresh.ID,
+		Reason: new("The project's home changed while this waited, so it was never delivered. Make it again if it's still needed."),
+	}); err != nil {
+		f.Log.Warn("keeping a replaced copy's waiting changes", "project", fresh.ID, "error", err)
 	}
 
 	if err := f.Store.DeleteProject(ctx, old.ID); err != nil {

@@ -1540,6 +1540,10 @@ func TestAnOldHomesChangesAfterALostMoveAreRefusedNotLost(t *testing.T) {
 		t.Errorf("b doesn't note the split: %.3000s", mainOf(page))
 	}
 
+	if page := aliceA.get("/projects/OPS/tasks").body; !strings.Contains(page, "This project has two homes") {
+		t.Errorf("a's task list doesn't tell members about the split: %.3000s", mainOf(page))
+	}
+
 	page := aliceA.get("/projects/OPS/settings").body
 	if !strings.Contains(page, "Two homes") || !strings.Contains(page, `href="/projects/OPS/split"`) {
 		t.Fatalf("a doesn't offer to settle the split: %.3000s", mainOf(page))
@@ -1611,6 +1615,12 @@ func TestSettlingASplitResyncsTheOldHomesFollowers(t *testing.T) {
 		t.Fatalf("c didn't get a's change after the split: %.3000s", mainOf(page))
 	}
 
+	// c makes a change that waits, while a can't be reached.
+	cTransport := c.app.Federation.Client.Transport
+	c.app.Federation.Client.Transport = downTransport{}
+	aliceC.expectRedirect(aliceC.post("/browse/OPS-1/comments", url.Values{"body": {"Waiting on c."}}), "/browse/OPS-1#waiting")
+	c.app.Federation.Client.Transport = cTransport
+
 	// Settling it in b's favor has c download b's version.
 	aliceA.expectRedirect(aliceA.post("/projects/OPS/split", nil), "/projects")
 
@@ -1624,9 +1634,49 @@ func TestSettlingASplitResyncsTheOldHomesFollowers(t *testing.T) {
 			strings.Contains(page, "Rotate the keys") && !strings.Contains(page, "Only on a.")
 	})
 
+	// c's waiting comment never reaches anyone, but its author still sees it.
+	if page := aliceC.get("/browse/OPS-1").body; !strings.Contains(page, "Waiting on c.") || !strings.Contains(page, ">not delivered</span>") {
+		t.Errorf("c's waiting comment after the resync: %.4000s", mainOf(page))
+	}
+
 	aliceC.expectRedirect(aliceC.post("/browse/OPS-1/comments", url.Values{"body": {"From c."}}), "/browse/OPS-1#comment-")
 
 	if page := aliceB.get("/browse/OPS-1").body; !strings.Contains(page, "From c.") {
 		t.Errorf("b doesn't have c's comment: %.3000s", mainOf(page))
+	}
+}
+
+func TestAForgedSplitIsIgnored(t *testing.T) {
+	t.Parallel()
+
+	a, b, aliceA, _ := sharedProject(t)
+	ctx := testutil.Context(t)
+
+	owner, err := a.store.GetPrincipalByUsername(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home, err := a.store.GetMembershipByKey(ctx, db.GetMembershipByKeyParams{PrincipalID: owner.ID, Key: "OPS"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// b, approved but never asked to take the project, claims it moved there.
+	forged := b.url + "/federation/projects/999"
+	announce := federation.Activity{
+		ID: b.url + "/federation/activities/forged", Type: "Announce", Actor: forged, Target: forged,
+		MovedFrom: a.app.Federation.ProjectActor(home.Project.ID),
+	}
+
+	_ = b.app.Federation.Do(testutil.Context(t), http.MethodPost, a.url+"/federation/inbox", announce, nil)
+
+	project, err := a.store.GetProject(testutil.Context(t), home.Project.ID)
+	if err != nil || project.SplitWith != nil {
+		t.Errorf("a forged claim recorded a split: %v, %v", project.SplitWith, err)
+	}
+
+	if page := aliceA.get("/projects/OPS/settings").body; strings.Contains(page, "Two homes") {
+		t.Errorf("a forged claim shows as two homes: %.3000s", mainOf(page))
 	}
 }

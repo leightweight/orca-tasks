@@ -80,7 +80,19 @@ func (f *Federation) MoveProject(ctx context.Context, project db.Project, peerID
 
 	var answer Answer
 
-	var seq int64
+	var (
+		seq     int64
+		asked   bool
+		refused bool
+	)
+
+	// The server this asks is the only one whose word that it took the
+	// project counts, if the answer is lost and the project ends up with two
+	// homes. This commits on its own, since the move's transaction holds the
+	// project's row.
+	if err := f.Store.SetMovingTo(ctx, db.SetMovingToParams{ID: project.ID, MovingTo: &to.ID}); err != nil {
+		return err
+	}
 
 	// Every replica needs every change, since the new home's log starts
 	// after them. Most of the waiting happens here, before the project is
@@ -136,7 +148,14 @@ func (f *Federation) MoveProject(ctx context.Context, project db.Project, peerID
 		object, _ := json.Marshal(moveDoc{To: to.BaseUrl, Seq: seq})
 		move := Activity{Context: activityStreams, ID: f.newID(), Type: "Move", Actor: f.ServerActor(), Target: f.ProjectActor(project.ID), Object: object}
 
+		asked = true
+
 		if err := f.Do(ctx, http.MethodPost, to.BaseUrl+"/federation/inbox", move, &answer); err != nil {
+			// A refusal that isn't about two homes means it didn't take the
+			// project. A lost answer may mean it did.
+			var remote *RemoteError
+			refused = errors.As(err, &remote) && remote.Status < 500 && remote.SplitWith == ""
+
 			return fmt.Errorf("asking %s to take the project: %w", to.Host, err)
 		}
 
@@ -171,7 +190,10 @@ func (f *Federation) MoveProject(ctx context.Context, project db.Project, peerID
 	if err != nil {
 		// The new home took the project before and the two have split. The
 		// project's row is unlocked now, so the split can be recorded.
-		f.noticeSplit(ctx, project.ID, to.ID, err)
+		if !f.noticeSplit(ctx, project.ID, *to, err) && (!asked || refused) {
+			_ = f.Store.SetMovingTo(ctx, db.SetMovingToParams{ID: project.ID})
+		}
+
 		return err
 	}
 

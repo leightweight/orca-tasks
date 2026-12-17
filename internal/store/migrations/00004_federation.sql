@@ -77,7 +77,9 @@ CREATE INDEX principals_peer ON principals(peer_id) WHERE peer_id IS NOT NULL;
 -- took over at, so the old home can ask again if it never heard the answer.
 -- A move whose answer was lost, after which the old home took changes, leaves
 -- the project with two homes; each then knows the other's project as
--- split_with, until the old home's administrators settle it.
+-- split_with, until the old home's administrators settle it. moving_to is the
+-- server the old home last tried to move the project to, the only one it
+-- believes a split from.
 ALTER TABLE projects
      ADD COLUMN home_peer_id    BIGINT
                                 REFERENCES peers (id)
@@ -97,6 +99,8 @@ ALTER TABLE projects
     ,ADD COLUMN moved_at_seq    BIGINT
     ,ADD COLUMN split_with      TEXT
     ,ADD COLUMN split_peer_id   BIGINT
+                                REFERENCES peers (id)
+    ,ADD COLUMN moving_to       BIGINT
                                 REFERENCES peers (id)
     ,ADD        CHECK ((home_peer_id IS NULL) = (home_url IS NULL))
     ,ADD        CHECK ((moved_from IS NULL) = (moved_at_seq IS NULL))
