@@ -63,8 +63,9 @@ func (f *Federation) Register(mux *http.ServeMux) {
 	signed("GET /federation/projects/{id}/log", f.log)
 	signed("GET /federation/shares/link", f.serveShareLink)
 
-	// A local server redeems a host token, then keeps a connection open.
-	mux.HandleFunc("POST /federation/local/redeem", f.redeem)
+	// Another server redeems a federation token, and a local server then
+	// keeps a connection open.
+	mux.HandleFunc("POST /federation/redeem", f.redeem)
 	mux.HandleFunc("GET /federation/local/{name}/connect", f.acceptTunnel)
 
 	// Files travel as raw bytes rather than inside an activity.

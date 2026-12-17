@@ -1,19 +1,12 @@
-{{define "intro"}}{{if .Data.Local}}<p>Federation lets this server's people join projects on other orca-tasks servers, and keeps a copy of those projects here. This server runs in local mode, so other servers can't reach it. It connects to a public server instead, with a host token from that server's site administrators, and keeps that connection open while it runs.</p>{{else}}<p>Federation lets people on other orca-tasks servers join this server's projects, and this server's people join theirs. Each server keeps a full copy of the projects its people belong to. Servers only talk to servers you approve here, and both sides have to approve each other.</p>{{end}}{{end}}
+{{define "intro"}}{{if .Data.Local}}<p>Federation lets this server's people join projects on other orca-tasks servers, and keeps a copy of those projects here. This server runs in local mode, so other servers can't reach it. It connects to a public server instead, with a federation token from that server's site administrators, and keeps that connection open while it runs.</p>{{else}}<p>Federation lets people on other orca-tasks servers join this server's projects, and this server's people join theirs. Each server keeps a full copy of the projects its people belong to. Two servers connect with a federation token: one server's site administrator makes it, and the other's pastes it in.</p>{{end}}{{end}}
 {{define "content"}}
 <div class="split">
   <div class="split-main">
-    {{with .Data.NewToken}}
-    <section class="card">
-      <h2>Host token for {{$.Data.NewName}}</h2>
-      <p>Send this to the person who runs {{$.Data.NewName}}. They paste it on their server's Federation page, and their server connects and is approved. It works once, within a week, and this is the only time it shows.</p>
-      <div class="copy-field"><input readonly value="{{.}}" aria-label="Host token"><button type="button" class="small outline" data-copy hidden>Copy</button></div>
-    </section>
-    {{end}}
     {{if and .Data.Local (not .Data.HostURL)}}
     <section class="card">
       <h2>Connect to a public server</h2>
       <form method="post" action="/admin/federation/connect" class="stack">
-        <label>Host token <textarea class="token" name="token" rows="4" required placeholder="orca-tasks-host:…" autocomplete="off" spellcheck="false"></textarea>
+        <label>Federation token <textarea class="token" name="token" rows="4" required placeholder="orca-tasks-federation:…" autocomplete="off" spellcheck="false"></textarea>
           <small data-hint>A site administrator of the public server makes one on its Federation page. Connecting turns federation on here.</small>
         </label>
         <div class="buttons"><button>Connect</button></div>
@@ -39,38 +32,36 @@
         </tbody>
       </table>
       </div>
-      {{if and .Data.Enabled (not .Data.Local)}}
-      <form method="post" action="/admin/federation/peers" class="inline">
-        <label>Approve a server <input name="address" placeholder="tasks.example.org" required autocomplete="off"></label>
-        <button>Approve</button>
-      </form>
-      <p class="text-light">This server fetches the other server's key, so it must be running with federation turned on.</p>
-      {{end}}
     </section>
-    {{if and .Data.Enabled (not .Data.Local)}}
+    {{if not .Data.Local}}
     <section class="card">
-      <h2>Local servers</h2>
-      <p>Someone running <code>orca-tasks serve --local</code> can't be reached by other servers, so their server connects to this one instead. Make a host token for it, and send it to them. The name you give it goes in its people's addresses here, as in <code>dan@dans-laptop</code>.</p>
-      {{with .Data.HostInvites}}
+      <h2>Connect another server</h2>
+      <p>Make a token and send it to a site administrator of the other server, who pastes it on their Federation page. Or paste a token they made here. Either way, the two servers approve each other, and checking the token's key means each knows it reached the right server.</p>
+      <form method="post" action="/admin/federation/tokens" class="inline">
+        <label>Name <input name="name" placeholder="optional" autocomplete="off" pattern="[a-z0-9][a-z0-9\-]*"></label>
+        <button>Make a token</button>
+      </form>
+      <p class="text-light small">The name is only for a server in local mode, which has no address of its own, and goes in its people's addresses here, as in <code>dan@dans-laptop</code>. Leave it empty and that server suggests its own.</p>
+      {{with .Data.Tokens}}
       <div class="table">
       <table>
-        <thead><tr><th>Unused token for</th><th>Made</th><th>Expires</th><th></th></tr></thead>
+        <thead><tr><th>Unused token</th><th>Made</th><th>Expires</th><th></th></tr></thead>
         <tbody>
         {{range .}}
           <tr>
-            <td><code>{{.Name}}</code></td>
+            <td>{{with .Name}}for <code>{{.}}</code>{{else}}<span class="text-light">any server</span>{{end}}</td>
             <td>{{ago .CreatedAt}}</td>
             <td>{{ago .ExpiresAt}}</td>
-            <td class="actions"><form method="post" action="/admin/federation/hosting/{{.ID}}/delete"><button class="small outline" data-variant="danger">Delete</button></form></td>
+            <td class="actions"><form method="post" action="/admin/federation/tokens/{{.ID}}/delete"><button class="small outline" data-variant="danger">Delete</button></form></td>
           </tr>
         {{end}}
         </tbody>
       </table>
       </div>
       {{end}}
-      <form method="post" action="/admin/federation/hosting" class="inline">
-        <label>Name <input name="name" placeholder="dans-laptop" required autocomplete="off" pattern="[a-z0-9][a-z0-9\-]*"></label>
-        <button>Make a host token</button>
+      <form method="post" action="/admin/federation/connect" class="stack">
+        <label>Paste a token from another server <textarea class="token" name="token" rows="3" required placeholder="orca-tasks-federation:…" autocomplete="off" spellcheck="false"></textarea></label>
+        <div class="buttons"><button>Connect</button></div>
       </form>
     </section>
     {{end}}

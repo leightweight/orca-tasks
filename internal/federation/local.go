@@ -2,17 +2,11 @@ package federation
 
 import (
 	"bytes"
-	"cmp"
 	"context"
-	"crypto/ed25519"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -21,13 +15,12 @@ import (
 	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/leightweight/orca-tasks/internal/auth"
 	"github.com/leightweight/orca-tasks/internal/store/db"
 )
 
 // A serve --local server listens only on 127.0.0.1, so no other server can
-// reach it. It connects to a public server with a host token, which a site
-// administrator there makes and the local server's owner pastes in. The
+// reach it. It connects to a public server with a federation token, which a
+// site administrator there makes and the local server's owner pastes in. The
 // public server knows it as a peer whose base URL is under its own, at
 // /federation/local/{name}. Requests the local server makes go to the public
 // server as usual. Requests the public server makes to it travel over a
@@ -35,13 +28,6 @@ import (
 // usual federation routes.
 const (
 	localPath = "/federation/local/"
-
-	// HostInvitePrefix starts every host token, so nobody mistakes one for a
-	// link.
-	HostInvitePrefix = "orca-tasks-host:"
-
-	// HostInviteLifetime is how long a host token works if nobody uses it.
-	HostInviteLifetime = 7 * 24 * time.Hour
 
 	// pingInterval keeps proxies between the servers from closing an idle
 	// connection.
@@ -74,139 +60,12 @@ func localIdentity(hostURL, name string) *identity {
 	return &identity{base: hostURL + localPath + name, host: name, hostURL: hostURL}
 }
 
-// Fingerprint is a short form of a public key, for people to compare.
-func Fingerprint(key ed25519.PublicKey) string {
-	sum := sha256.Sum256(key)
-	return base64.RawStdEncoding.EncodeToString(sum[:])
-}
-
-// hostToken is what a host token holds: where to connect, the name the
-// local server gets there, the one-time code that approves it, and the
-// fingerprint of the key the public server signs with.
-type hostToken struct {
-	URL         string `json:"url"`
-	Name        string `json:"name"`
-	Code        string `json:"code"`
-	Fingerprint string `json:"fingerprint"`
-}
-
-func (t hostToken) encode() string {
-	data, _ := json.Marshal(t)
-	return HostInvitePrefix + base64.RawURLEncoding.EncodeToString(data)
-}
-
-func decodeHostToken(s string) (hostToken, error) {
-	bad := errors.New("that isn't a host token; ask the public server's site administrator for a new one")
-
-	rest, ok := strings.CutPrefix(strings.Join(strings.Fields(s), ""), HostInvitePrefix)
-	if !ok {
-		return hostToken{}, bad
-	}
-
-	data, err := base64.RawURLEncoding.DecodeString(rest)
-	if err != nil {
-		return hostToken{}, bad
-	}
-
-	var t hostToken
-	if err := json.Unmarshal(data, &t); err != nil || t.URL == "" || t.Code == "" || t.Fingerprint == "" || !localNamePattern.MatchString(t.Name) {
-		return hostToken{}, bad
-	}
-
-	return t, nil
-}
-
-// CreateHostInvite makes a host token that lets one local server connect,
-// under the name given. The token holds the only copy of its code.
-func (f *Federation) CreateHostInvite(ctx context.Context, creator int64, name string) (string, error) {
-	name = strings.ToLower(strings.TrimSpace(name))
-	if !localNamePattern.MatchString(name) {
-		return "", errors.New("a name is lowercase letters, digits, and hyphens, such as dans-laptop")
-	}
-
-	if f.IsLocalServer() {
-		return "", errors.New("a local server can't host other local servers")
-	}
-
-	if _, err := f.Store.GetPeerByHost(ctx, name); err == nil {
-		return "", fmt.Errorf("a server named %s is already approved", name)
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return "", err
-	}
-
-	code, hash := auth.NewToken("")
-
-	if _, err := f.Store.CreateHostInvite(ctx, db.CreateHostInviteParams{
-		Name: name, CodeHash: hash, CreatedBy: creator, ExpiresAt: f.Now().Add(HostInviteLifetime),
-	}); err != nil {
-		return "", err
-	}
-
-	return hostToken{URL: f.base(), Name: name, Code: code, Fingerprint: Fingerprint(f.PublicKey())}.encode(), nil
-}
-
-// redeemRequest is what a local server sends to use a host token.
-type redeemRequest struct {
-	Code      string `json:"code"`
-	PublicKey []byte `json:"publicKey"`
-}
-
-// redeem approves the local server that holds a host token's code. The
-// request isn't signed, since this server doesn't know its key yet; the
-// code is what proves it.
-func (f *Federation) redeem(w http.ResponseWriter, r *http.Request) {
-	if !f.enabledFor(w, r) {
-		return
-	}
-
-	var req redeemRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxBody)).Decode(&req); err != nil || req.Code == "" || len(req.PublicKey) != ed25519.PublicKeySize {
-		f.fail(w, r, badRequest("a redemption has a code and an Ed25519 public key"))
-		return
-	}
-
-	var name string
-
-	err := f.Store.InTx(r.Context(), func(q *db.Queries, _ pgx.Tx) error {
-		invite, err := q.LockHostInvite(r.Context(), auth.HashToken(req.Code))
-		if errors.Is(err, pgx.ErrNoRows) {
-			return forbidden("that host token isn't valid; it may have been used, deleted, or expired")
-		}
-
-		if err != nil {
-			return err
-		}
-
-		peer, err := q.InsertPeer(r.Context(), db.InsertPeerParams{
-			Kind: "local", Host: invite.Name, BaseUrl: f.base() + localPath + invite.Name, PublicKey: req.PublicKey,
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return &clientError{http.StatusConflict, "a server named " + invite.Name + " is already connected"}
-		}
-
-		if err != nil {
-			return err
-		}
-
-		name = invite.Name
-
-		return q.UseHostInvite(r.Context(), db.UseHostInviteParams{ID: invite.ID, PeerID: &peer.ID})
-	})
-	if err != nil {
-		f.fail(w, r, err)
-		return
-	}
-
-	f.Log.Info("approved a local server", "name", name)
-	writeJSON(w, http.StatusOK, struct{}{})
-}
-
 // IsLocalServer is whether this server connected to a public one.
 func (f *Federation) IsLocalServer() bool { return f.hostURL() != "" }
 
 // HostLinked is whether this server connected to a public one and still
 // trusts it. A local server whose administrator removed its public server
-// can connect again with a new host token.
+// can connect again with a new federation token.
 func (f *Federation) HostLinked(ctx context.Context) (bool, error) {
 	if !f.IsLocalServer() {
 		return false, nil
@@ -222,7 +81,7 @@ func (f *Federation) HostLinked(ctx context.Context) (bool, error) {
 
 // Disconnect ends a local server's link to its public server: it stops
 // trusting it, closes the connection, turns federation off, and drops the
-// name the public server gave it, so a new host token can connect it again.
+// name the public server gave it, so a new federation token can connect it again.
 // Copies of the public server's projects stay, and stop receiving changes.
 func (f *Federation) Disconnect(ctx context.Context) error {
 	if !f.IsLocalServer() {
@@ -277,73 +136,6 @@ func (f *Federation) HostURL() string { return f.hostURL() }
 // HostConnected is, on a local server, whether its connection to its public
 // server is open.
 func (f *Federation) HostConnected() bool { return f.hostUp.Load() }
-
-// Connect uses a host token: it checks the public server's key against the
-// token, redeems the code, approves the public server, and takes the name
-// the token gives this server. The connection opens straight away.
-func (f *Federation) Connect(ctx context.Context, token string) error {
-	if linked, err := f.HostLinked(ctx); err != nil || linked {
-		return cmp.Or(err, fmt.Errorf("this server is already connected to %s; disconnect it first", f.hostURL()))
-	}
-
-	t, err := decodeHostToken(token)
-	if err != nil {
-		return err
-	}
-
-	base, err := NormalizeAddress(t.URL)
-	if err != nil {
-		return err
-	}
-
-	key, err := f.fetchServerKey(ctx, base)
-	if err != nil {
-		return err
-	}
-
-	if Fingerprint(key) != t.Fingerprint {
-		return fmt.Errorf("the server at %s signs with a different key than the token names, so this server won't trust it", base)
-	}
-
-	body, _ := json.Marshal(redeemRequest{Code: t.Code, PublicKey: f.PublicKey()})
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+localPath+"redeem", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-
-	req.Header.Set("Content-Type", ContentType)
-
-	res, err := f.Client.Do(req)
-	if err != nil {
-		return fmt.Errorf("couldn't reach %s: %w", base, err)
-	}
-	defer func() { _ = res.Body.Close() }()
-
-	if res.StatusCode != http.StatusOK {
-		data, _ := io.ReadAll(io.LimitReader(res.Body, maxBody))
-		return &RemoteError{Status: res.StatusCode, Message: remoteMessage(data)}
-	}
-
-	u, _ := url.Parse(base)
-
-	err = f.Store.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
-		_, err := q.InsertPeer(ctx, db.InsertPeerParams{Kind: "server", Host: u.Host, BaseUrl: base, PublicKey: key})
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-
-		return q.SetLocalIdentity(ctx, db.SetLocalIdentityParams{LocalName: &t.Name, HostUrl: &base})
-	})
-	if err != nil {
-		return err
-	}
-
-	f.identity.Store(localIdentity(base, t.Name))
-	f.Reconnect()
-
-	return nil
-}
 
 // tunnelRequest is a request the public server sends a local server over
 // the connection, and tunnelResponse its answer.

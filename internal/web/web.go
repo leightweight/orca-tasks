@@ -215,10 +215,9 @@ func (w *Web) Register(mux *http.ServeMux) error {
 	if w.Federation != nil {
 		page("GET /admin/federation", w.admin(w.federationAdmin))
 		page("POST /admin/federation/{action}", w.admin(w.setFederation))
-		page("POST /admin/federation/peers", w.admin(w.addPeer))
-		page("POST /admin/federation/hosting", w.admin(w.createHostInvite))
-		page("POST /admin/federation/hosting/{id}/delete", w.admin(w.deleteHostInvite))
-		page("POST /admin/federation/connect", w.admin(w.connectToHost))
+		page("POST /admin/federation/tokens", w.admin(w.createToken))
+		page("POST /admin/federation/tokens/{id}/delete", w.admin(w.deleteToken))
+		page("POST /admin/federation/connect", w.admin(w.redeemToken))
 		page("GET /admin/federation/disconnect", w.admin(w.confirmDisconnect))
 		page("POST /admin/federation/disconnect", w.admin(w.disconnectFromHost))
 		page("GET /admin/federation/peers/{id}/remove", w.admin(w.confirmRemovePeer))

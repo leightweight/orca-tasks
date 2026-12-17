@@ -156,6 +156,7 @@ func Build(ctx context.Context, s *store.Store, cfg Config, log *slog.Logger) (*
 	}
 
 	fed.Catalog = catalog
+	fed.Local = cfg.Socket != ""
 	fed.ShareLinks = w.ShareLinks
 	fed.Files = files
 	fed.MaxUpload = cfg.MaxUpload

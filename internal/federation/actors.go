@@ -110,33 +110,6 @@ func NormalizeAddress(address string) (string, error) {
 	return u.Scheme + "://" + strings.ToLower(u.Host) + strings.TrimRight(u.Path, "/"), nil
 }
 
-// AddPeer approves another server by its address. It fetches the server's
-// actor to learn its key, so the server must be running with federation on.
-func (f *Federation) AddPeer(ctx context.Context, address string) (db.Peer, error) {
-	base, err := NormalizeAddress(address)
-	if err != nil {
-		return db.Peer{}, err
-	}
-
-	if base == f.base() {
-		return db.Peer{}, errors.New("that is this server's own address")
-	}
-
-	key, err := f.fetchServerKey(ctx, base)
-	if err != nil {
-		return db.Peer{}, err
-	}
-
-	u, _ := url.Parse(base)
-
-	peer, err := f.Store.InsertPeer(ctx, db.InsertPeerParams{Kind: "server", Host: u.Host, BaseUrl: base, PublicKey: key})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return db.Peer{}, errors.New("that server is already approved")
-	}
-
-	return peer, err
-}
-
 // fetchServerKey reads a server's public key from its actor document. The
 // request isn't signed, since the server doesn't know this one yet.
 func (f *Federation) fetchServerKey(ctx context.Context, base string) (ed25519.PublicKey, error) {

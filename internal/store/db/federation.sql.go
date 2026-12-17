@@ -121,8 +121,8 @@ func (q *Queries) ClearLocalIdentity(ctx context.Context) error {
 	return err
 }
 
-const createHostInvite = `-- name: CreateHostInvite :one
-INSERT INTO host_invites
+const createFederationToken = `-- name: CreateFederationToken :one
+INSERT INTO federation_tokens
     (name
     ,code_hash
     ,created_by
@@ -136,21 +136,21 @@ RETURNING
     id, name, code_hash, created_by, created_at, expires_at, used_at, peer_id
 `
 
-type CreateHostInviteParams struct {
-	Name      string
+type CreateFederationTokenParams struct {
+	Name      *string
 	CodeHash  []byte
 	CreatedBy int64
 	ExpiresAt time.Time
 }
 
-func (q *Queries) CreateHostInvite(ctx context.Context, arg CreateHostInviteParams) (HostInvite, error) {
-	row := q.db.QueryRow(ctx, createHostInvite,
+func (q *Queries) CreateFederationToken(ctx context.Context, arg CreateFederationTokenParams) (FederationToken, error) {
+	row := q.db.QueryRow(ctx, createFederationToken,
 		arg.Name,
 		arg.CodeHash,
 		arg.CreatedBy,
 		arg.ExpiresAt,
 	)
-	var i HostInvite
+	var i FederationToken
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
@@ -195,15 +195,15 @@ func (q *Queries) DeleteAttachmentByObjectURL(ctx context.Context, objectUrl *st
 	return err
 }
 
-const deleteHostInvite = `-- name: DeleteHostInvite :exec
+const deleteFederationToken = `-- name: DeleteFederationToken :exec
 DELETE
-FROM    host_invites
+FROM    federation_tokens
 WHERE   id = $1
         AND used_at IS NULL
 `
 
-func (q *Queries) DeleteHostInvite(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, deleteHostInvite, id)
+func (q *Queries) DeleteFederationToken(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, deleteFederationToken, id)
 	return err
 }
 
@@ -1162,24 +1162,24 @@ func (q *Queries) IssueState(ctx context.Context, id int64) (IssueStateRow, erro
 	return i, err
 }
 
-const listHostInvites = `-- name: ListHostInvites :many
+const listFederationTokens = `-- name: ListFederationTokens :many
 SELECT  id, name, code_hash, created_by, created_at, expires_at, used_at, peer_id
-FROM    host_invites
+FROM    federation_tokens
 WHERE   used_at IS NULL
         AND expires_at > NOW()
 ORDER BY created_at DESC
 `
 
-// The codes nobody has used yet, newest first.
-func (q *Queries) ListHostInvites(ctx context.Context) ([]HostInvite, error) {
-	rows, err := q.db.Query(ctx, listHostInvites)
+// The tokens nobody has used yet, newest first.
+func (q *Queries) ListFederationTokens(ctx context.Context) ([]FederationToken, error) {
+	rows, err := q.db.Query(ctx, listFederationTokens)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []HostInvite{}
+	items := []FederationToken{}
 	for rows.Next() {
-		var i HostInvite
+		var i FederationToken
 		if err := rows.Scan(
 			&i.ID,
 			&i.Name,
@@ -1276,20 +1276,20 @@ func (q *Queries) LocalizeShares(ctx context.Context, projectID int64) error {
 	return err
 }
 
-const lockHostInvite = `-- name: LockHostInvite :one
+const lockFederationToken = `-- name: LockFederationToken :one
 SELECT  id, name, code_hash, created_by, created_at, expires_at, used_at, peer_id
-FROM    host_invites
+FROM    federation_tokens
 WHERE   code_hash = $1
         AND used_at IS NULL
         AND expires_at > NOW()
 FOR UPDATE
 `
 
-// A code that is unused and unexpired, locked so two redemptions can't both
+// A token that is unused and unexpired, locked so two redemptions can't both
 // use it.
-func (q *Queries) LockHostInvite(ctx context.Context, codeHash []byte) (HostInvite, error) {
-	row := q.db.QueryRow(ctx, lockHostInvite, codeHash)
-	var i HostInvite
+func (q *Queries) LockFederationToken(ctx context.Context, codeHash []byte) (FederationToken, error) {
+	row := q.db.QueryRow(ctx, lockFederationToken, codeHash)
+	var i FederationToken
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
@@ -1661,6 +1661,29 @@ func (q *Queries) ReceivedInvites(ctx context.Context, principalID int64) ([]Fed
 		return nil, err
 	}
 	return items, nil
+}
+
+const refollowPeer = `-- name: RefollowPeer :exec
+INSERT INTO project_followers
+    (project_id
+    ,peer_id)
+SELECT DISTINCT
+         m.project_id
+        ,$1::BIGINT
+FROM        memberships m
+INNER JOIN  principals  u   ON  u.id = m.principal_id
+INNER JOIN  projects    p   ON  p.id = m.project_id
+WHERE   u.peer_id = $1::BIGINT
+        AND m.removed_at IS NULL
+        AND p.home_peer_id IS NULL
+ON CONFLICT (project_id, peer_id) DO NOTHING
+`
+
+// A server approved again follows the projects here it still has members
+// in. It gets their log from the start, and skips what it already has.
+func (q *Queries) RefollowPeer(ctx context.Context, peerID int64) error {
+	_, err := q.db.Exec(ctx, refollowPeer, peerID)
+	return err
 }
 
 const rejectQueuedChange = `-- name: RejectQueuedChange :exec
@@ -2844,19 +2867,19 @@ func (q *Queries) UpsertRemoteUser(ctx context.Context, arg UpsertRemoteUserPara
 	return i, err
 }
 
-const useHostInvite = `-- name: UseHostInvite :exec
-UPDATE  host_invites
+const useFederationToken = `-- name: UseFederationToken :exec
+UPDATE  federation_tokens
 SET      used_at    = NOW()
         ,peer_id    = $1
 WHERE   id = $2
 `
 
-type UseHostInviteParams struct {
+type UseFederationTokenParams struct {
 	PeerID *int64
 	ID     int64
 }
 
-func (q *Queries) UseHostInvite(ctx context.Context, arg UseHostInviteParams) error {
-	_, err := q.db.Exec(ctx, useHostInvite, arg.PeerID, arg.ID)
+func (q *Queries) UseFederationToken(ctx context.Context, arg UseFederationTokenParams) error {
+	_, err := q.db.Exec(ctx, useFederationToken, arg.PeerID, arg.ID)
 	return err
 }

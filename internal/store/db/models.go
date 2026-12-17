@@ -79,9 +79,9 @@ type FederationInvite struct {
 	AnsweredAt  *time.Time
 }
 
-type HostInvite struct {
+type FederationToken struct {
 	ID        int64
-	Name      string
+	Name      *string
 	CodeHash  []byte
 	CreatedBy int64
 	CreatedAt time.Time

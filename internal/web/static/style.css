@@ -350,6 +350,8 @@ nav.filter a[aria-current="page"] {
 
 .reveal pre {
   user-select: all;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 
 a:not(.button, .brand) {
@@ -468,7 +470,7 @@ table form.inline :is(input, select) {
   margin-top: var(--space-2);
 }
 
-/* A host token is one long word, so it wraps anywhere. */
+/* A federation token is one long word, so it wraps anywhere. */
 textarea.token {
   width: 100%;
   font-family: var(--font-mono);

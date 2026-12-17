@@ -294,10 +294,20 @@ Every other server with a member in the project keeps a full copy of it, called 
 
 ### Peers
 
-Federation is off until a site administrator turns it on, on the `/admin/federation` page.
-The administrator then approves each server to share with by its address, and the other server's administrators approve this one back.
-Approving a server fetches its Ed25519 public key from `/federation/actor`, which is the one federation route that answers without a signature.
+Federation is off until a site administrator turns it on, on the `/admin/federation` page, or makes or uses a federation token there, which turns it on.
+Two servers connect with a federation token: a site administrator of one makes it, sends it to an administrator of the other by any means, and they paste it on their Federation page.
+The token is `orca-tasks-federation:` followed by base64url JSON with the first server's base URL, a one-time code, the fingerprint of its key, and optionally a name for a local server.
+It isn't a link, so nobody opens it by mistake.
+The first server keeps only the code's hash, and the code works once, within a week, until a site administrator deletes it.
+
+The second server fetches the first one's Ed25519 public key from `/federation/actor`, which is the one federation route that answers without a signature, and refuses to go on unless it matches the fingerprint.
+It then redeems the code at `POST /federation/redeem` with its own public key and its base URL.
+The first server fetches the key at that base URL and refuses unless it is the same key, which shows the second server controls the address, then approves it.
+The second server approves the first in turn, so the two can't end up approved on only one side.
+A server already approved with the same key stays approved, and one approved with another key has to be removed first.
+A server can't use its own token.
 Removing a server keeps its row, so its users' past work keeps their names, and stops every request from it.
+Connecting again takes a new token, and the server then follows again the projects it still has active members in, getting their log from the start and skipping what it already has.
 
 Each server makes its key pair the first time it starts, and keeps the private key encrypted with the secret key, like TOTP secrets.
 Every request between servers carries an RFC 9421 signature, made with `yaronf/httpsign`, over the method, the body's digest, and an `Orca-Tasks-Target` header with the full URL the sender meant.
@@ -309,15 +319,10 @@ A server's key ID is its actor URL, and the receiver finds the peer by the base 
 
 ### Local servers
 
-A server in [local mode](#local-mode) listens only on 127.0.0.1, so it federates by connecting to one public server.
-A site administrator of the public server makes a host token on the Federation page, giving the local server a name such as `dans-laptop`, and sends it to the person who runs it.
-The token is `orca-tasks-host:` followed by base64url JSON with the public server's base URL, the name, a one-time code, and the fingerprint of the public server's key.
-It isn't a link, so nobody opens it by mistake.
-The public server keeps only the code's hash, and the code works once, within a week, until a site administrator deletes it.
-
-The local server's administrator pastes the token on its Federation page.
-The local server fetches the public server's key, refuses to go on unless it matches the fingerprint, and redeems the code with its own public key at `POST /federation/local/redeem`.
-That approves each server on the other, turns federation on, and gives the local server its name for good.
+A server in [local mode](#local-mode) listens only on 127.0.0.1, so it federates by connecting to one public server, with a token from that server.
+A local server can't make tokens, since no server could reach it to redeem one.
+It redeems a token like any server, but with no base URL, and the public server knows it by a name: the one in the token, if its site administrator chose one, such as `dans-laptop`, or else the one the local server suggests, which is its machine's host name.
+The public server answers with the name, which the local server keeps for good.
 Its users are then `name@dans-laptop` on the public server, and its actors and objects live under `{public server}/federation/local/dans-laptop`.
 Checks that an actor belongs to a server compare URL prefixes, so the public server never takes a local server's actors for its own, and a local server can't speak for the public server's users.
 
@@ -815,7 +820,7 @@ Tables:
 - `federation`: one row, with whether federation is on and the server's key pair, and on a local server the public server it connected to and its name there.
 - `peers`: approved servers, with their kind, host, base URL, public key, and last contact.
   A local server's host is its name, and its base URL is under this server's.
-- `host_invites`: host tokens, with the name, the code's hash, the expiry, and the peer that used it.
+- `federation_tokens`: federation tokens, with the optional local server name, the code's hash, the expiry, and the peer that used it.
 - `project_log`: on a home, each change to a followed project, by sequence number.
 - `project_followers`: the servers that follow each project, the last change each received, and whether it keeps a mirror.
 - A replica's row in `projects` has its home's peer and URL, the last log entry it applied, when and why it stopped following, and whether it is a mirror.

@@ -21,11 +21,8 @@ type federationPage struct {
 	// Connected names the local servers whose connections are open.
 	Connected map[string]bool
 
-	// On a public server, the host tokens nobody has used, and one just made,
-	// which is the only time it shows.
-	HostInvites []db.HostInvite
-	NewToken    string
-	NewName     string
+	// On a public server, the federation tokens nobody has used.
+	Tokens []db.FederationToken
 
 	// On a local server, whether it is one, the public server it connected to,
 	// and whether that connection is open.
@@ -80,7 +77,7 @@ func (w *Web) renderFederation(rw http.ResponseWriter, r *http.Request, page fed
 	}
 
 	if !page.Local {
-		if page.HostInvites, err = w.Store.ListHostInvites(ctx); err != nil {
+		if page.Tokens, err = w.Store.ListFederationTokens(ctx); err != nil {
 			w.serverError(rw, r, err)
 			return
 		}
@@ -89,48 +86,61 @@ func (w *Web) renderFederation(rw http.ResponseWriter, r *http.Request, page fed
 	w.render(rw, r, http.StatusOK, "admin_federation", "Federation", page)
 }
 
-// createHostInvite makes a host token and shows it once.
-func (w *Web) createHostInvite(rw http.ResponseWriter, r *http.Request) {
-	name := r.PostFormValue("name")
+// createToken makes a federation token and shows it once.
+func (w *Web) createToken(rw http.ResponseWriter, r *http.Request) {
+	name := strings.ToLower(strings.TrimSpace(r.PostFormValue("name")))
 
-	token, err := w.Federation.CreateHostInvite(r.Context(), currentUser(r.Context()).ID, name)
+	token, err := w.Federation.CreateToken(r.Context(), currentUser(r.Context()).ID, name)
 	if err != nil {
 		w.redirectError(rw, r, "/admin/federation", capitalize(err.Error())+".")
 		return
 	}
 
-	w.renderFederation(rw, r, federationPage{NewToken: token, NewName: strings.ToLower(strings.TrimSpace(name))})
+	note := "Send this to a site administrator of the other server. They paste it on their server's Federation page, and the two servers approve each other. "
+	if name != "" {
+		note += "A local server that uses it is known here as " + name + ". "
+	}
+
+	// The token shows once, on the page the redirect lands on, so reloading
+	// that page doesn't make another.
+	w.putSealed(r.Context(), sessionReveal, reveal{
+		Title: "Federation token",
+		Note:  note + "It works once, within a week, and this is the only time it shows.",
+		Lines: []string{token},
+	})
+	http.Redirect(rw, r, "/admin/federation", http.StatusSeeOther)
 }
 
-func (w *Web) deleteHostInvite(rw http.ResponseWriter, r *http.Request) {
+func (w *Web) deleteToken(rw http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		w.notFound(rw, r)
 		return
 	}
 
-	if err := w.Store.DeleteHostInvite(r.Context(), id); err != nil {
+	if err := w.Store.DeleteFederationToken(r.Context(), id); err != nil {
 		w.serverError(rw, r, err)
 		return
 	}
 
-	w.redirect(rw, r, "/admin/federation", "Deleted the host token. Nobody can connect with it now.")
+	w.redirect(rw, r, "/admin/federation", "Deleted the token. Nobody can connect with it now.")
 }
 
-// connectToHost uses a host token on a local server.
-func (w *Web) connectToHost(rw http.ResponseWriter, r *http.Request) {
-	if !w.LocalAgent {
-		w.notFound(rw, r)
-		return
-	}
-
-	if err := w.Federation.Connect(r.Context(), r.PostFormValue("token")); err != nil {
+// redeemToken uses a federation token from another server.
+func (w *Web) redeemToken(rw http.ResponseWriter, r *http.Request) {
+	if err := w.Federation.Redeem(r.Context(), r.PostFormValue("token")); err != nil {
 		w.redirectError(rw, r, "/admin/federation", capitalize(err.Error())+".")
 		return
 	}
 
-	address := currentUser(r.Context()).Username + "@" + w.Federation.Host()
-	w.redirect(rw, r, "/admin/federation", "Connected to "+w.Federation.HostURL()+". People there can invite you to their projects as "+address+".")
+	if w.LocalAgent {
+		address := currentUser(r.Context()).Username + "@" + w.Federation.Host()
+		w.redirect(rw, r, "/admin/federation", "Connected to "+w.Federation.HostURL()+". People there can invite you to their projects as "+address+".")
+
+		return
+	}
+
+	w.redirect(rw, r, "/admin/federation", "Connected. The two servers approve each other now, and their people can invite each other to projects.")
 }
 
 func (w *Web) setFederation(rw http.ResponseWriter, r *http.Request) {
@@ -151,20 +161,10 @@ func (w *Web) setFederation(rw http.ResponseWriter, r *http.Request) {
 
 	flash := "Federation is off. Other servers can't reach this one's projects or users."
 	if enabled {
-		flash = "Federation is on. Approve the servers you want to share projects with."
+		flash = "Federation is on. Connect another server with a federation token."
 	}
 
 	w.redirect(rw, r, "/admin/federation", flash)
-}
-
-func (w *Web) addPeer(rw http.ResponseWriter, r *http.Request) {
-	peer, err := w.Federation.AddPeer(r.Context(), r.PostFormValue("address"))
-	if err != nil {
-		w.redirectError(rw, r, "/admin/federation", capitalize(err.Error())+".")
-		return
-	}
-
-	w.redirect(rw, r, "/admin/federation", "Approved "+peer.Host+". Its site administrators need to approve "+w.Federation.Host()+" too.")
 }
 
 func (w *Web) peerFromPath(rw http.ResponseWriter, r *http.Request) (db.Peer, bool) {
@@ -235,7 +235,7 @@ func (w *Web) confirmDisconnect(rw http.ResponseWriter, r *http.Request) {
 	w.confirm(rw, r, "Disconnect from "+host+"?", confirmPage{
 		Detail: "This server stops trusting " + host + ", closes its connection, and turns federation off. " +
 			"Copies of projects from there stay here, but stop receiving changes. " +
-			"To connect again, you need a new host token from its site administrators.",
+			"To connect again, you need a new federation token from its site administrators.",
 		Button: "Disconnect",
 		Cancel: "/admin/federation",
 	})
@@ -254,7 +254,7 @@ func (w *Web) disconnectFromHost(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.redirect(rw, r, "/admin/federation", "Disconnected from "+host+". Paste a new host token to connect again.")
+	w.redirect(rw, r, "/admin/federation", "Disconnected from "+host+". Paste a new federation token to connect again.")
 }
 
 // inviteRemote invites a user on another server, by name@host, to a project.

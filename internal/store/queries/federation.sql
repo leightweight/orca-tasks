@@ -650,46 +650,46 @@ FROM    peers
 WHERE   base_url = @base_url
         AND removed_at IS NULL;
 
--- name: CreateHostInvite :one
-INSERT INTO host_invites
+-- name: CreateFederationToken :one
+INSERT INTO federation_tokens
     (name
     ,code_hash
     ,created_by
     ,expires_at)
 VALUES
-    (LOWER(@name)
+    (LOWER(sqlc.narg(name))
     ,@code_hash
     ,@created_by
     ,@expires_at)
 RETURNING
     *;
 
--- name: ListHostInvites :many
--- The codes nobody has used yet, newest first.
+-- name: ListFederationTokens :many
+-- The tokens nobody has used yet, newest first.
 SELECT  *
-FROM    host_invites
+FROM    federation_tokens
 WHERE   used_at IS NULL
         AND expires_at > NOW()
 ORDER BY created_at DESC;
 
--- name: DeleteHostInvite :exec
+-- name: DeleteFederationToken :exec
 DELETE
-FROM    host_invites
+FROM    federation_tokens
 WHERE   id = @id
         AND used_at IS NULL;
 
--- name: LockHostInvite :one
--- A code that is unused and unexpired, locked so two redemptions can't both
+-- name: LockFederationToken :one
+-- A token that is unused and unexpired, locked so two redemptions can't both
 -- use it.
 SELECT  *
-FROM    host_invites
+FROM    federation_tokens
 WHERE   code_hash = @code_hash
         AND used_at IS NULL
         AND expires_at > NOW()
 FOR UPDATE;
 
--- name: UseHostInvite :exec
-UPDATE  host_invites
+-- name: UseFederationToken :exec
+UPDATE  federation_tokens
 SET      used_at    = NOW()
         ,peer_id    = @peer_id
 WHERE   id = @id;
@@ -936,3 +936,20 @@ WHERE   project_id = @project_id;
 DELETE
 FROM    pending_changes
 WHERE   project_id = @project_id;
+
+-- name: RefollowPeer :exec
+-- A server approved again follows the projects here it still has members
+-- in. It gets their log from the start, and skips what it already has.
+INSERT INTO project_followers
+    (project_id
+    ,peer_id)
+SELECT DISTINCT
+         m.project_id
+        ,@peer_id::BIGINT
+FROM        memberships m
+INNER JOIN  principals  u   ON  u.id = m.principal_id
+INNER JOIN  projects    p   ON  p.id = m.project_id
+WHERE   u.peer_id = @peer_id::BIGINT
+        AND m.removed_at IS NULL
+        AND p.home_peer_id IS NULL
+ON CONFLICT (project_id, peer_id) DO NOTHING;

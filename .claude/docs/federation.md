@@ -88,7 +88,7 @@ Only servers talk to each other.
 Two public servers send activities to each other's inboxes with signed HTTP POST requests, as ActivityPub does.
 
 A local server listens only on 127.0.0.1, so nothing can connect to it.
-It connects to one public server with a host token, and opens a WebSocket to it when it starts, signed like any other request, and keeps it open, reconnecting with backoff when it drops.
+It connects to one public server with a federation token, and opens a WebSocket to it when it starts, signed like any other request, and keeps it open, reconnecting with backoff when it drops.
 The local server sends its own requests to the public server over HTTPS as usual.
 The public server's requests to it travel over the connection as signed HTTP requests, which it answers through its usual federation routes, so a change on either side shows up on the other within a second while the laptop is awake.
 The traffic is a handful of small messages per change, which is nothing for a project with a few members.
@@ -96,7 +96,7 @@ The traffic is a handful of small messages per change, which is nothing for a pr
 ## Identity and trust
 
 Federation is off until a site administrator turns it on.
-A site administrator approves each peer by its host name, and the server refuses activities from any other server.
+Two servers approve each other with a federation token that one makes and the other redeems, and a server refuses activities from any other server.
 
 Each server has a signing key pair, kept in the database and encrypted with a key derived from `ORCA_TASKS_SECRET_KEY`, like TOTP secrets.
 Every server-to-server request, including the WebSocket's opening request, carries an HTTP message signature ([RFC 9421](https://www.rfc-editor.org/rfc/rfc9421)) made with it.
@@ -361,8 +361,8 @@ sequenceDiagram
     participant L as Dan's laptop, serve --local
     actor Dan
 
-    Alice->>S: Makes a host token named dans-laptop
-    S-->>Alice: orca-tasks-host:… with the URL, name, code, and key fingerprint
+    Alice->>S: Makes a federation token named dans-laptop
+    S-->>Alice: orca-tasks-federation:… with the URL, name, code, and key fingerprint
     Alice->>Dan: Sends the token
     Dan->>L: Pastes the token on the Federation page
     L->>S: Checks the key against the fingerprint, then redeems the code

@@ -23,27 +23,46 @@ import (
 // host is a site's host, as other servers name it.
 func (s *site) host() string { return strings.TrimPrefix(s.url, "http://") }
 
-// federate turns federation on for each site and has each approve the others.
+// federate connects each pair of sites: one's administrator makes a
+// federation token, and the other's redeems it.
 func federate(t *testing.T, admins map[*site]*browser) {
 	t.Helper()
 
-	for _, b := range admins {
-		b.expectRedirect(b.post("/admin/federation/enable", nil), "/admin/federation")
+	sites := make([]*site, 0, len(admins))
+	for s := range admins {
+		sites = append(sites, s)
 	}
 
-	for s, b := range admins {
-		for other := range admins {
-			if other == s {
-				continue
-			}
+	for i, s := range sites {
+		for _, other := range sites[i+1:] {
+			token := makeToken(t, admins[s], "")
+			admins[other].expectRedirect(admins[other].post("/admin/federation/connect", url.Values{"token": {token}}), "/admin/federation")
 
-			b.expectRedirect(b.post("/admin/federation/peers", url.Values{"address": {other.url}}), "/admin/federation")
-
-			if page := b.get("/admin/federation").body; !strings.Contains(page, "<code>"+other.host()+"</code>") {
-				t.Fatalf("%s doesn't list %s: %.500s", s.host(), other.host(), page)
+			for _, pair := range [][2]*site{{s, other}, {other, s}} {
+				if page := admins[pair[0]].get("/admin/federation").body; !strings.Contains(page, "<code>"+pair[1].host()+"</code>") {
+					t.Fatalf("%s doesn't list %s: %.3000s", pair[0].host(), pair[1].host(), page)
+				}
 			}
 		}
 	}
+}
+
+// makeToken has a site administrator make a federation token, with a name
+// for a local server if one is given, and reads it from the page it shows
+// on, once.
+func makeToken(t *testing.T, admin *browser, name string) string {
+	t.Helper()
+
+	admin.expectRedirect(admin.post("/admin/federation/tokens", url.Values{"name": {name}}), "/admin/federation")
+
+	pattern := regexpFor(`<pre>(` + federation.Prefix + `[^<]+)</pre>`)
+	token := find(t, pattern, admin.get("/admin/federation").body)
+
+	if pattern.MatchString(admin.get("/admin/federation").body) {
+		t.Error("the token shows again on reloading the page")
+	}
+
+	return token
 }
 
 func TestServersFindEachOthersUsers(t *testing.T) {
@@ -122,12 +141,7 @@ func TestFederationNeedsSignedRequestsFromApprovedServers(t *testing.T) {
 		t.Fatal("a server nobody approved found a user")
 	}
 
-	aliceC.expectRedirect(aliceC.post("/admin/federation/peers", url.Values{"address": {a.url}}), "/admin/federation")
-
 	var remote *federation.RemoteError
-	if _, _, err := c.app.Federation.FindRemoteUser(testutil.Context(t), "alice@"+a.host()); !errors.As(err, &remote) || remote.Status != http.StatusUnauthorized {
-		t.Errorf("a server approved only on one side found a user: %v", err)
-	}
 
 	// Removing a peer stops its requests.
 	page := aliceB.get("/admin/federation").body
@@ -325,15 +339,14 @@ func TestAttachmentsTravelBetweenServers(t *testing.T) {
 	}
 }
 
-// connectLocal has a site administrator on host make a host token named
-// dans-laptop, and the local server's administrator use it. It starts the local
+// connectLocal has a site administrator on host make a federation token
+// named dans-laptop, and the local server's administrator use it. It starts the local
 // server's federation loop, which opens the connection, and waits until the
 // host sees it.
 func connectLocal(t *testing.T, host, local *site, hostAdmin, localAdmin *browser) {
 	t.Helper()
 
-	page := hostAdmin.post("/admin/federation/hosting", url.Values{"name": {"dans-laptop"}}).body
-	token := find(t, regexpFor(`value="(`+federation.HostInvitePrefix+`[^"]+)"`), page)
+	token := makeToken(t, hostAdmin, "dans-laptop")
 
 	localAdmin.expectRedirect(localAdmin.post("/admin/federation/connect", url.Values{"token": {token}}), "/admin/federation")
 
@@ -375,9 +388,10 @@ func TestALocalServerJoinsAProjectThroughItsPublicServer(t *testing.T) {
 
 	aliceA.expectRedirect(aliceA.post("/admin/federation/enable", nil), "/admin/federation")
 
-	// A local server can't approve other servers, since none can reach it.
-	if page := alice.get("/admin/federation").body; strings.Contains(page, `action="/admin/federation/peers"`) {
-		t.Errorf("a local server offers to approve servers: %.3000s", page)
+	// A local server can't make tokens, since no other server could reach it
+	// to redeem one.
+	if page := alice.get("/admin/federation").body; strings.Contains(page, `action="/admin/federation/tokens"`) {
+		t.Errorf("a local server offers to make tokens: %.3000s", page)
 	}
 
 	connectLocal(t, a, laptop, aliceA, alice)
@@ -414,7 +428,7 @@ func TestALocalServerJoinsAProjectThroughItsPublicServer(t *testing.T) {
 	}
 }
 
-func TestAHostTokenWorksOnce(t *testing.T) {
+func TestATokenWorksOnce(t *testing.T) {
 	t.Parallel()
 
 	a := newSite(t)
@@ -426,18 +440,17 @@ func TestAHostTokenWorksOnce(t *testing.T) {
 
 	aliceA.expectRedirect(aliceA.post("/admin/federation/enable", nil), "/admin/federation")
 
-	page := aliceA.post("/admin/federation/hosting", url.Values{"name": {"dans-laptop"}}).body
-	token := find(t, regexpFor(`value="(`+federation.HostInvitePrefix+`[^"]+)"`), page)
+	token := makeToken(t, aliceA, "dans-laptop")
 
 	aliceFirst.expectRedirect(aliceFirst.post("/admin/federation/connect", url.Values{"token": {token}}), "/admin/federation")
 	aliceSecond.expectRedirect(aliceSecond.post("/admin/federation/connect", url.Values{"token": {token}}), "/admin/federation")
 
 	if page := aliceSecond.get("/admin/federation").body; !strings.Contains(page, "isn&#39;t valid") || strings.Contains(page, "<code>"+a.url+"</code>") {
-		t.Errorf("a used host token connected a second server: %.3000s", page)
+		t.Errorf("a used token connected a second server: %.3000s", page)
 	}
 
 	// The name is taken now, so there's no new token for it.
-	aliceA.expectRedirect(aliceA.post("/admin/federation/hosting", url.Values{"name": {"dans-laptop"}}), "/admin/federation")
+	aliceA.expectRedirect(aliceA.post("/admin/federation/tokens", url.Values{"name": {"dans-laptop"}}), "/admin/federation")
 }
 
 func TestALocalServerCanDisconnectAndConnectAgain(t *testing.T) {
@@ -464,8 +477,7 @@ func TestALocalServerCanDisconnectAndConnectAgain(t *testing.T) {
 	}
 
 	// A new token connects it again, under the same name.
-	tokens := aliceA.post("/admin/federation/hosting", url.Values{"name": {"dans-laptop"}}).body
-	token := find(t, regexpFor(`value="(`+federation.HostInvitePrefix+`[^"]+)"`), tokens)
+	token := makeToken(t, aliceA, "dans-laptop")
 	alice.expectRedirect(alice.post("/admin/federation/connect", url.Values{"token": {token}}), "/admin/federation")
 
 	page = alice.get("/admin/federation").body
@@ -875,4 +887,54 @@ func TestForkingACopyWhoseHomeDeletedIt(t *testing.T) {
 	status := find(t, regexpFor(`<option value="(\d+)"[^>]*>To Do<`), form)
 	task := find(t, regexpFor(`<option value="(\d+)"[^>]*>Task<`), form)
 	aliceB.expectRedirect(aliceB.post("/projects/OPS/tasks", url.Values{"summary": {"Carry on"}, "status": {status}, "type": {task}}), "/browse/OPS-2")
+}
+
+func TestALocalServerNamesItselfWhenTheTokenDoesnt(t *testing.T) {
+	t.Parallel()
+
+	a := newSite(t)
+	laptop := newSiteWith(t, func(cfg *server.Config) { cfg.Socket = "/nonexistent/agent.sock" })
+	aliceA, _ := signUp(t, a)
+	alice, _ := signUp(t, laptop)
+
+	// A server can't use its own token.
+	token := makeToken(t, aliceA, "")
+	aliceA.expectRedirect(aliceA.post("/admin/federation/connect", url.Values{"token": {token}}), "/admin/federation")
+
+	if page := aliceA.get("/admin/federation").body; !strings.Contains(page, "That token is this server&#39;s own") {
+		t.Errorf("a server used its own token: %.3000s", page)
+	}
+
+	alice.expectRedirect(alice.post("/admin/federation/connect", url.Values{"token": {token}}), "/admin/federation")
+
+	name := laptop.app.Federation.Host()
+	if name == "" || strings.Contains(name, ":") {
+		t.Fatalf("the laptop's name is %q", name)
+	}
+
+	if page := aliceA.get("/admin/federation").body; !strings.Contains(page, "<code>"+name+"</code>") || !strings.Contains(page, ">local</span>") {
+		t.Errorf("the public server doesn't list the laptop by the name it chose: %.3000s", page)
+	}
+}
+
+func TestReconnectingResumesSharedProjects(t *testing.T) {
+	t.Parallel()
+
+	a, _, aliceA, aliceB := sharedProject(t)
+	removeLink := regexpFor(`href="(/admin/federation/peers/\d+/remove)"`)
+
+	for _, br := range []*browser{aliceA, aliceB} {
+		br.expectRedirect(br.post(find(t, removeLink, br.get("/admin/federation").body), nil), "/admin/federation")
+	}
+
+	token := makeToken(t, aliceB, "")
+	aliceA.expectRedirect(aliceA.post("/admin/federation/connect", url.Values{"token": {token}}), "/admin/federation")
+
+	// The home follows the copy's project again and sends it what it missed.
+	aliceA.expectRedirect(aliceA.post("/browse/OPS-1/comments", url.Values{"body": {"Back in touch."}}), "/browse/OPS-1#comment-")
+	a.app.Federation.Deliver(testutil.Context(t))
+
+	if page := aliceB.get("/browse/OPS-1").body; !strings.Contains(page, "Back in touch.") {
+		t.Errorf("the copy didn't get the home's comment after reconnecting: %.3000s", page)
+	}
 }

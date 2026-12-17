@@ -51,6 +51,10 @@ type Federation struct {
 	// Client makes requests to other servers. Tests replace its transport.
 	Client *http.Client
 
+	// Local is whether this server runs in local mode, where no other server
+	// can reach it.
+	Local bool
+
 	// ShareLinks makes this server's share link tokens. Local mode has none,
 	// since guests can't reach it.
 	ShareLinks *auth.ShareLinks
