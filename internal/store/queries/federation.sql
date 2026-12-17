@@ -266,6 +266,20 @@ WHERE   f.delivered_seq < p.log_seq
         AND pe.removed_at IS NULL
         AND pe.base_url IS NOT NULL;
 
+-- name: ProjectFollowersBehind :many
+-- FollowersBehind for one project.
+SELECT   f.project_id
+        ,f.peer_id
+        ,f.delivered_seq
+        ,pe.base_url
+        ,pe.host
+FROM        project_followers   f
+INNER JOIN  projects            p   ON  p.id = f.project_id
+INNER JOIN  peers               pe  ON  pe.id = f.peer_id
+WHERE   f.project_id = @project_id
+        AND f.delivered_seq < p.log_seq
+        AND pe.removed_at IS NULL;
+
 -- name: SetDelivered :exec
 UPDATE  project_followers
 SET     delivered_seq = GREATEST(delivered_seq, @seq)
@@ -1068,11 +1082,14 @@ ORDER BY pe.host;
 
 -- name: BecomeHome :exec
 -- A replica whose home moved the project here becomes its home. It keeps
--- numbering the log where the old home stopped.
+-- numbering the log where the old home stopped, and remembers where the
+-- project came from.
 UPDATE  projects
 SET      home_peer_id   = NULL
         ,home_url       = NULL
         ,mirror         = FALSE
+        ,moved_from     = home_url
+        ,moved_at_seq   = @seq
         ,next_number    = COALESCE(
              (
                 SELECT  MAX(i.number)
@@ -1166,3 +1183,26 @@ UPDATE  projects
 SET     home_url = @home_url
 WHERE   id = @id
         AND home_peer_id IS NOT NULL;
+
+-- name: GetProjectMovedFrom :one
+-- A project that moved here from another server, by its URL there.
+SELECT  *
+FROM    projects
+WHERE   moved_from = @moved_from
+        AND home_peer_id IS NULL;
+
+-- name: DeleteReplacedCopies :exec
+-- Deletes the read-only copies of a project set aside for a fresh one, once
+-- the fresh one is in place, including any a crash left behind.
+DELETE
+FROM    projects
+WHERE   home_peer_id IS NOT NULL
+        AND starts_with(home_url, @home_url::TEXT || '#replaced-');
+
+-- name: LockWaiters :one
+-- How many of this database's sessions wait for a lock, so a test can tell
+-- when a change waits for a project that is moving.
+SELECT  COUNT(*)
+FROM    pg_catalog.pg_stat_activity
+WHERE   datname = current_database()
+        AND wait_event_type = 'Lock';

@@ -126,21 +126,29 @@ UPDATE  projects
 SET      home_peer_id   = NULL
         ,home_url       = NULL
         ,mirror         = FALSE
+        ,moved_from     = home_url
+        ,moved_at_seq   = $1
         ,next_number    = COALESCE(
              (
                 SELECT  MAX(i.number)
                 FROM    issues  i
-                WHERE   i.project_id = $1
+                WHERE   i.project_id = $2
              )
             ,0
          ) + 1
-WHERE   id = $1
+WHERE   id = $2
 `
 
+type BecomeHomeParams struct {
+	Seq *int64
+	ID  int64
+}
+
 // A replica whose home moved the project here becomes its home. It keeps
-// numbering the log where the old home stopped.
-func (q *Queries) BecomeHome(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, becomeHome, id)
+// numbering the log where the old home stopped, and remembers where the
+// project came from.
+func (q *Queries) BecomeHome(ctx context.Context, arg BecomeHomeParams) error {
+	_, err := q.db.Exec(ctx, becomeHome, arg.Seq, arg.ID)
 	return err
 }
 
@@ -298,6 +306,20 @@ WHERE   id = $1
 
 func (q *Queries) DeleteQueuedChange(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, deleteQueuedChange, id)
+	return err
+}
+
+const deleteReplacedCopies = `-- name: DeleteReplacedCopies :exec
+DELETE
+FROM    projects
+WHERE   home_peer_id IS NOT NULL
+        AND starts_with(home_url, $1::TEXT || '#replaced-')
+`
+
+// Deletes the read-only copies of a project set aside for a fresh one, once
+// the fresh one is in place, including any a crash left behind.
+func (q *Queries) DeleteReplacedCopies(ctx context.Context, homeUrl string) error {
+	_, err := q.db.Exec(ctx, deleteReplacedCopies, homeUrl)
 	return err
 }
 
@@ -862,7 +884,7 @@ func (q *Queries) GetPrincipalByActor(ctx context.Context, actorUrl *string) (Pr
 }
 
 const getProjectByHomeURL = `-- name: GetProjectByHomeURL :one
-SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror
+SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq
 FROM    projects
 WHERE   home_url = $1
 `
@@ -882,6 +904,37 @@ func (q *Queries) GetProjectByHomeURL(ctx context.Context, homeUrl *string) (Pro
 		&i.DetachedAt,
 		&i.DetachedReason,
 		&i.Mirror,
+		&i.MovedFrom,
+		&i.MovedAtSeq,
+	)
+	return i, err
+}
+
+const getProjectMovedFrom = `-- name: GetProjectMovedFrom :one
+SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq
+FROM    projects
+WHERE   moved_from = $1
+        AND home_peer_id IS NULL
+`
+
+// A project that moved here from another server, by its URL there.
+func (q *Queries) GetProjectMovedFrom(ctx context.Context, movedFrom *string) (Project, error) {
+	row := q.db.QueryRow(ctx, getProjectMovedFrom, movedFrom)
+	var i Project
+	err := row.Scan(
+		&i.ID,
+		&i.Key,
+		&i.Name,
+		&i.NextNumber,
+		&i.CreatedAt,
+		&i.HomePeerID,
+		&i.HomeUrl,
+		&i.LogSeq,
+		&i.DetachedAt,
+		&i.DetachedReason,
+		&i.Mirror,
+		&i.MovedFrom,
+		&i.MovedAtSeq,
 	)
 	return i, err
 }
@@ -1160,7 +1213,7 @@ VALUES
     ,$4
     ,$5)
 RETURNING
-    id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror
+    id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq
 `
 
 type InsertReplicaParams struct {
@@ -1192,6 +1245,8 @@ func (q *Queries) InsertReplica(ctx context.Context, arg InsertReplicaParams) (P
 		&i.DetachedAt,
 		&i.DetachedReason,
 		&i.Mirror,
+		&i.MovedFrom,
+		&i.MovedAtSeq,
 	)
 	return i, err
 }
@@ -1504,7 +1559,7 @@ func (q *Queries) LockFederationToken(ctx context.Context, codeHash []byte) (Fed
 }
 
 const lockHomeProject = `-- name: LockHomeProject :one
-SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror
+SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq
 FROM    projects
 WHERE   id = $1
         AND home_peer_id IS NULL
@@ -1529,12 +1584,14 @@ func (q *Queries) LockHomeProject(ctx context.Context, id int64) (Project, error
 		&i.DetachedAt,
 		&i.DetachedReason,
 		&i.Mirror,
+		&i.MovedFrom,
+		&i.MovedAtSeq,
 	)
 	return i, err
 }
 
 const lockReplica = `-- name: LockReplica :one
-SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror
+SELECT  id, key, name, next_number, created_at, home_peer_id, home_url, log_seq, detached_at, detached_reason, mirror, moved_from, moved_at_seq
 FROM    projects
 WHERE   id = $1
 FOR UPDATE
@@ -1556,8 +1613,26 @@ func (q *Queries) LockReplica(ctx context.Context, id int64) (Project, error) {
 		&i.DetachedAt,
 		&i.DetachedReason,
 		&i.Mirror,
+		&i.MovedFrom,
+		&i.MovedAtSeq,
 	)
 	return i, err
+}
+
+const lockWaiters = `-- name: LockWaiters :one
+SELECT  COUNT(*)
+FROM    pg_catalog.pg_stat_activity
+WHERE   datname = current_database()
+        AND wait_event_type = 'Lock'
+`
+
+// How many of this database's sessions wait for a lock, so a test can tell
+// when a change waits for a project that is moving.
+func (q *Queries) LockWaiters(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, lockWaiters)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const loggedOrigin = `-- name: LoggedOrigin :one
@@ -1794,6 +1869,55 @@ func (q *Queries) ProjectFollowers(ctx context.Context, projectID int64) ([]Peer
 			&i.CreatedAt,
 			&i.LastContactAt,
 			&i.RemovedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const projectFollowersBehind = `-- name: ProjectFollowersBehind :many
+SELECT   f.project_id
+        ,f.peer_id
+        ,f.delivered_seq
+        ,pe.base_url
+        ,pe.host
+FROM        project_followers   f
+INNER JOIN  projects            p   ON  p.id = f.project_id
+INNER JOIN  peers               pe  ON  pe.id = f.peer_id
+WHERE   f.project_id = $1
+        AND f.delivered_seq < p.log_seq
+        AND pe.removed_at IS NULL
+`
+
+type ProjectFollowersBehindRow struct {
+	ProjectID    int64
+	PeerID       int64
+	DeliveredSeq int64
+	BaseUrl      string
+	Host         string
+}
+
+// FollowersBehind for one project.
+func (q *Queries) ProjectFollowersBehind(ctx context.Context, projectID int64) ([]ProjectFollowersBehindRow, error) {
+	rows, err := q.db.Query(ctx, projectFollowersBehind, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ProjectFollowersBehindRow{}
+	for rows.Next() {
+		var i ProjectFollowersBehindRow
+		if err := rows.Scan(
+			&i.ProjectID,
+			&i.PeerID,
+			&i.DeliveredSeq,
+			&i.BaseUrl,
+			&i.Host,
 		); err != nil {
 			return nil, err
 		}

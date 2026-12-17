@@ -450,7 +450,7 @@ A replica's administrators manage other members on the home, so its members page
 
 When the home removes the last of a server's members, the home stops sending it changes, and its copy stays read-only.
 If one of them is invited again and joins, a fresh copy replaces the read-only one, since it missed what changed meanwhile.
-The old copy steps aside while the new one downloads, and comes back if the download fails.
+The old copy steps aside while the new one downloads, and comes back if the download fails; a copy that can't come back, such as after a crash, goes when a later join succeeds.
 Deleting a project on its home tells its replicas, which keep their copies read-only too.
 
 A member of a replica whose home deleted the project, or whose home server is no longer approved, can make the copy a project of the server's own from the project's settings.
@@ -470,6 +470,8 @@ It sends the new home a `Move` with the last change's number, and the new home r
 The old home keeps the project locked from that check until it is a copy, so no change logs in between: one that waits for the lock finds the project moved and fails, and one from another server's copy goes to its queue.
 It delivers before taking the lock, and again for at most five seconds if something changed meanwhile, so writes don't wait long.
 The move carries on if the person who asked for it leaves, for up to a minute, so the two servers can't both end up the project's home.
+The new home remembers the project's URL at the old home and the change it took over at, and answers the old home asking again the same way, so an old home that never heard the answer finishes the move by trying again.
+If the old home took changes since, the new home refuses, since the two have diverged, and forking one of them keeps its changes.
 The new home's copy becomes the project: it numbers new tasks after the highest it has, follows every server with members, the old home included, and marks any changes it was holding for the old home as not delivered.
 The old home then becomes a copy of the new one, and tells the other copies, which follow the new home if they trust it and otherwise keep their copies read-only.
 Comments, attachments, and shares keep the URLs they had, which name them on every server, and the new home finds them by those URLs.

@@ -206,6 +206,10 @@ func (f *Federation) receiveMove(ctx context.Context, peer db.Peer, a Activity) 
 	}
 
 	project, err := f.Store.GetProjectByHomeURL(ctx, &a.Target)
+	if errors.Is(err, pgx.ErrNoRows) && doc.To == f.base() && under(a.Target, peer.BaseUrl) {
+		return f.repeatedMove(ctx, a.Target, doc)
+	}
+
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil, errNotFound
 	}
@@ -254,7 +258,7 @@ func (f *Federation) becomeHome(ctx context.Context, project db.Project, doc mov
 	}
 
 	err := f.Store.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
-		if err := q.BecomeHome(ctx, project.ID); err != nil {
+		if err := q.BecomeHome(ctx, db.BecomeHomeParams{ID: project.ID, Seq: &doc.Seq}); err != nil {
 			return err
 		}
 
@@ -271,6 +275,28 @@ func (f *Federation) becomeHome(ctx context.Context, project db.Project, doc mov
 	}
 
 	f.Log.Info("became a project's home", "project", project.Key)
+
+	return http.StatusOK, Answer{Type: "Accept", Object: doc.To, Result: f.ProjectActor(project.ID)}, nil
+}
+
+// repeatedMove answers an old home that asks again to move a project here,
+// because it never heard the answer and still thinks it is the home. It gets
+// the same answer, so it finishes the move, unless it took changes since,
+// which this server doesn't have.
+func (f *Federation) repeatedMove(ctx context.Context, from string, doc moveDoc) (int, any, error) {
+	project, err := f.Store.GetProjectMovedFrom(ctx, &from)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil, errNotFound
+	}
+
+	if err != nil {
+		return 0, nil, err
+	}
+
+	if project.MovedAtSeq == nil || *project.MovedAtSeq != doc.Seq {
+		return 0, nil, &clientError{http.StatusConflict, "this server took the project at an earlier change, and the old home has changed it since; " +
+			"fork one of the copies to keep its changes"}
+	}
 
 	return http.StatusOK, Answer{Type: "Accept", Object: doc.To, Result: f.ProjectActor(project.ID)}, nil
 }

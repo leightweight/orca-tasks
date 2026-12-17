@@ -124,11 +124,7 @@ func (f *Federation) AnswerInvite(ctx context.Context, user db.Principal, invite
 	// same way, so joining again retries the download.
 	if err != nil {
 		if stale != nil {
-			if project.ID != 0 && project.ID != stale.ID {
-				_ = f.Store.DeleteProject(ctx, project.ID)
-			}
-
-			_ = f.Store.SetReplicaHomeURL(ctx, db.SetReplicaHomeURLParams{ID: stale.ID, HomeUrl: &invite.ProjectUrl})
+			f.restoreCopy(ctx, *stale, project, invite.ProjectUrl)
 		}
 
 		_ = f.Store.ReopenInvite(ctx, invite.ID)
@@ -136,13 +132,29 @@ func (f *Federation) AnswerInvite(ctx context.Context, user db.Principal, invite
 		return db.Project{}, err
 	}
 
-	if stale != nil {
-		if err := f.Store.DeleteProject(ctx, stale.ID); err != nil {
-			f.Log.Warn("deleting a replaced copy of a project", "project", stale.ID, "error", err)
-		}
+	// The fresh copy is in place, so the old one goes, with any a crash left
+	// set aside before.
+	if err := f.Store.DeleteReplacedCopies(ctx, invite.ProjectUrl); err != nil {
+		f.Log.Warn("deleting replaced copies of a project", "project", project.ID, "error", err)
 	}
 
 	return f.Store.GetProject(ctx, project.ID)
+}
+
+// restoreCopy puts a read-only copy back after a fresh one failed to
+// download, deleting what the fresh one got. A copy that can't be put back
+// stays set aside, and the next successful join deletes it.
+func (f *Federation) restoreCopy(ctx context.Context, stale, fresh db.Project, projectURL string) {
+	if fresh.ID != 0 && fresh.ID != stale.ID {
+		if err := f.Store.DeleteProject(ctx, fresh.ID); err != nil {
+			f.Log.Warn("deleting a copy that didn't finish downloading", "project", fresh.ID, "error", err)
+			return
+		}
+	}
+
+	if err := f.Store.SetReplicaHomeURL(ctx, db.SetReplicaHomeURLParams{ID: stale.ID, HomeUrl: &projectURL}); err != nil {
+		f.Log.Warn("putting back a copy set aside for a fresh one", "project", stale.ID, "error", err)
+	}
 }
 
 func cmpErr(err, otherwise error) error {

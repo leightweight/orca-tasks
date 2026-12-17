@@ -2,10 +2,12 @@ package server_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +26,16 @@ import (
 	"github.com/leightweight/orca-tasks/internal/store/db"
 	"github.com/leightweight/orca-tasks/internal/testutil"
 )
+
+// mainOf is a page's main content, or the whole page without one, for
+// failure messages.
+func mainOf(page string) string {
+	if i := strings.Index(page, "<main"); i >= 0 {
+		return page[i:]
+	}
+
+	return page
+}
 
 // host is a site's host, as other servers name it.
 func (s *site) host() string { return strings.TrimPrefix(s.url, "http://") }
@@ -964,7 +976,7 @@ func TestReconnectingResumesSharedProjects(t *testing.T) {
 
 	page := aliceB.get("/browse/OPS-1").body
 	if !strings.Contains(page, "While we were apart.") || !strings.Contains(page, "Back in touch.") {
-		t.Errorf("the copy didn't get the home's comments after reconnecting: %.3000s", page[strings.Index(page, "<main"):])
+		t.Errorf("the copy didn't get the home's comments after reconnecting: %.3000s", mainOf(page))
 	}
 }
 
@@ -1115,7 +1127,7 @@ func TestMovingAProjectToAnotherServer(t *testing.T) {
 
 	// b is the home now: it numbers new tasks, and a follows it.
 	if page := aliceB.get("/projects/OPS/settings").body; strings.Contains(page, "This project&#39;s home is") || !strings.Contains(page, "Delete project") {
-		t.Errorf("b isn't the project's home: %.3000s", page[strings.Index(page, "<main"):])
+		t.Errorf("b isn't the project's home: %.3000s", mainOf(page))
 	}
 
 	if page := aliceA.get("/projects").body; !strings.Contains(page, ">"+b.host()+"</span>") {
@@ -1291,5 +1303,199 @@ func TestAFailedDownloadWaitsBeforeTheNextTry(t *testing.T) {
 
 	if n := waiting(); n != 1 {
 		t.Errorf("%d attachments to download ten minutes after one failed, want 1", n)
+	}
+}
+
+// failingTransport fails the requests whose path contains match, as though
+// that request couldn't reach the other server, and sends the rest.
+type failingTransport struct {
+	next  http.RoundTripper
+	match string
+}
+
+func (tr failingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.Contains(req.URL.Path, tr.match) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	}
+
+	return cmp.Or[http.RoundTripper](tr.next, http.DefaultTransport).RoundTrip(req)
+}
+
+// lostAnswer sends a Move and then reports it failed, as though its answer
+// never arrived.
+type lostAnswer struct{ next http.RoundTripper }
+
+func (tr lostAnswer) RoundTrip(req *http.Request) (*http.Response, error) {
+	body, _ := io.ReadAll(req.Body)
+	req.Body = io.NopCloser(bytes.NewReader(body))
+
+	res, err := cmp.Or[http.RoundTripper](tr.next, http.DefaultTransport).RoundTrip(req)
+	if err != nil || !bytes.Contains(body, []byte(`"type":"Move"`)) {
+		return res, err
+	}
+
+	_ = res.Body.Close()
+
+	return nil, &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset")}
+}
+
+func TestAnInvitationStaysOpenWhenAddingTheMemberFails(t *testing.T) {
+	t.Parallel()
+
+	a, b := newSite(t), newSite(t)
+	aliceA, _ := signUp(t, a)
+	aliceB, _ := signUp(t, b)
+
+	federate(t, map[*site]*browser{a: aliceA, b: aliceB})
+
+	aliceA.expectRedirect(aliceA.post("/projects", url.Values{"key": {"OPS"}, "name": {"Operations"}}), "/projects/OPS/tasks")
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/members", url.Values{"username": {"alice@" + b.host()}}), "/projects/OPS/members")
+
+	ctx := testutil.Context(t)
+
+	owner, err := a.store.GetPrincipalByUsername(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home, err := a.store.GetMembershipByKey(ctx, db.GetMembershipByKeyParams{PrincipalID: owner.ID, Key: "OPS"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The project stops taking members, so adding b's user fails.
+	if err := a.store.DetachReplica(ctx, db.DetachReplicaParams{ID: home.Project.ID, Reason: new("removed")}); err != nil {
+		t.Fatal(err)
+	}
+
+	accept := find(t, regexpFor(`action="(/invitations/\d+/accept)"`), aliceB.get("/projects").body)
+	aliceB.expectRedirect(aliceB.post(accept, nil), "/projects")
+
+	invites, err := a.store.SentInvites(testutil.Context(t), &home.Project.ID)
+	if err != nil || len(invites) != 1 {
+		t.Errorf("a's open invitations: %d, %v; want the one that failed", len(invites), err)
+	}
+
+	peer, err := a.store.GetPeerByHost(testutil.Context(t), b.host())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if following, err := a.store.IsFollower(testutil.Context(t), db.IsFollowerParams{ProjectID: home.Project.ID, PeerID: peer.ID}); err != nil || following {
+		t.Errorf("b follows the project with no member there: %v, %v", following, err)
+	}
+}
+
+func TestAnEditsCommentMustBeOnTheSendingServer(t *testing.T) {
+	t.Parallel()
+
+	a, b, _, _ := sharedProject(t)
+	ctx := testutil.Context(t)
+
+	owner, err := b.store.GetPrincipalByUsername(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	replica, err := b.store.GetMembershipByKey(ctx, db.GetMembershipByKeyParams{PrincipalID: owner.ID, Key: "OPS"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	edit, _ := json.Marshal(federation.Edit{Number: 1, Comment: "Claiming a's URL.", CommentID: a.url + "/federation/notes/taken"})
+	activity := federation.Activity{
+		ID: b.url + "/federation/activities/foreign-comment", Type: "Update", Actor: b.app.Federation.UserActor("alice"),
+		Target: *replica.Project.HomeUrl, Object: edit,
+	}
+
+	var remote *federation.RemoteError
+
+	err = b.app.Federation.Do(testutil.Context(t), http.MethodPost, a.url+"/federation/inbox", activity, nil)
+	if !errors.As(err, &remote) || remote.Status != http.StatusBadRequest {
+		t.Errorf("an edit whose comment is on another server: %v, want 400", err)
+	}
+}
+
+func TestAFailedRejoinPutsTheOldCopyBack(t *testing.T) {
+	t.Parallel()
+
+	a, b, aliceA, aliceB := sharedProject(t)
+	remote := "alice@" + b.host()
+	ctx := testutil.Context(t)
+
+	owner, err := b.store.GetPrincipalByUsername(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	replica, err := b.store.GetMembershipByKey(ctx, db.GetMembershipByKeyParams{PrincipalID: owner.ID, Key: "OPS"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	homeURL := *replica.Project.HomeUrl
+
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/members/"+url.PathEscape(remote)+"/remove", nil), "/projects/OPS/members")
+	a.app.Federation.Deliver(testutil.Context(t))
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/members", url.Values{"username": {remote}}), "/projects/OPS/members")
+
+	// b accepts, but can't download the fresh copy.
+	transport := b.app.Federation.Client.Transport
+	b.app.Federation.Client.Transport = failingTransport{next: transport, match: "/snapshot"}
+
+	accept := find(t, regexpFor(`action="(/invitations/\d+/accept)"`), aliceB.get("/projects").body)
+	aliceB.expectRedirect(aliceB.post(accept, nil), "/projects")
+
+	old, err := b.store.GetProjectByHomeURL(testutil.Context(t), &homeURL)
+	if err != nil || old.ID != replica.Project.ID {
+		t.Fatalf("the old copy isn't back after the failed download: %+v, %v", old, err)
+	}
+
+	// Joining again works, and the old copy goes.
+	b.app.Federation.Client.Transport = transport
+	accept = find(t, regexpFor(`action="(/invitations/\d+/accept)"`), aliceB.get("/projects").body)
+	aliceB.expectRedirect(aliceB.post(accept, nil), "/projects/OPS/tasks")
+
+	fresh, err := b.store.GetProjectByHomeURL(testutil.Context(t), &homeURL)
+	if err != nil || fresh.ID == replica.Project.ID || fresh.DetachedAt != nil {
+		t.Errorf("the copy after joining again: %+v, %v; want a fresh one", fresh, err)
+	}
+
+	if _, err := b.store.GetProject(testutil.Context(t), replica.Project.ID); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("the old copy is still there: %v", err)
+	}
+}
+
+func TestRetryingAMoveWhoseAnswerWasLost(t *testing.T) {
+	t.Parallel()
+
+	a, b, aliceA, aliceB := sharedProject(t)
+
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/members/"+url.PathEscape("alice@"+b.host())+"/role", url.Values{"role": {"admin"}}), "/projects/OPS/members")
+	a.app.Federation.Deliver(testutil.Context(t))
+
+	move := find(t, regexpFor(`href="(/projects/OPS/move/\d+)"`), aliceA.get("/projects/OPS/settings").body)
+
+	// b takes the project, but a never hears, so a is still the home too.
+	transport := a.app.Federation.Client.Transport
+	a.app.Federation.Client.Transport = lostAnswer{next: transport}
+	aliceA.expectRedirect(aliceA.post(move, nil), "/projects/OPS/settings")
+
+	if page := aliceA.get("/projects/OPS/settings").body; !strings.Contains(page, "Delete project") {
+		t.Fatalf("a isn't the home after the lost answer: %.3000s", mainOf(page))
+	}
+
+	// Asking again gets b's answer, and finishes the move.
+	a.app.Federation.Client.Transport = transport
+	aliceA.expectRedirect(aliceA.post(move, nil), "/projects/OPS/settings")
+
+	if page := aliceA.get("/projects").body; !strings.Contains(page, ">"+b.host()+"</span>") {
+		t.Errorf("a doesn't follow b after retrying the move: %.3000s", mainOf(page))
+	}
+
+	aliceA.expectRedirect(aliceA.post("/browse/OPS-1/comments", url.Values{"body": {"After the retried move."}}), "/browse/OPS-1#comment-")
+
+	if page := aliceB.get("/browse/OPS-1").body; !strings.Contains(page, "After the retried move.") {
+		t.Errorf("b doesn't have a's comment after the retried move: %.3000s", mainOf(page))
 	}
 }

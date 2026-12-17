@@ -73,6 +73,8 @@ CREATE INDEX principals_peer ON principals(peer_id) WHERE peer_id IS NOT NULL;
 -- the home deletes the project, or the project moves to a server it doesn't
 -- trust, and keeps its copy read-only. A mirror is a replica a local server
 -- asked its public server to keep, whether or not anyone there is a member.
+-- A project that moved here keeps its URL at the old home and the change it
+-- took over at, so the old home can ask again if it never heard the answer.
 ALTER TABLE projects
      ADD COLUMN home_peer_id    BIGINT
                                 REFERENCES peers (id)
@@ -87,7 +89,11 @@ ALTER TABLE projects
     ,ADD COLUMN mirror          BOOLEAN
                                 NOT NULL
                                 DEFAULT FALSE
+    ,ADD COLUMN moved_from      TEXT
+                                UNIQUE
+    ,ADD COLUMN moved_at_seq    BIGINT
     ,ADD        CHECK ((home_peer_id IS NULL) = (home_url IS NULL))
+    ,ADD        CHECK ((moved_from IS NULL) = (moved_at_seq IS NULL))
     ,ADD        CHECK ((detached_at IS NULL) = (detached_reason IS NULL));
 
 CREATE INDEX projects_home_peer ON projects(home_peer_id) WHERE home_peer_id IS NOT NULL;

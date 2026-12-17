@@ -203,6 +203,8 @@ type Project struct {
 	DetachedAt     *time.Time
 	DetachedReason *string
 	Mirror         bool
+	MovedFrom      *string
+	MovedAtSeq     *int64
 }
 
 type ProjectFollower struct {
