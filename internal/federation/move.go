@@ -54,23 +54,28 @@ func (f *Federation) MoveTargets(ctx context.Context, project db.Project) ([]db.
 	return f.Store.MoveTargets(ctx, project.ID)
 }
 
-// MoveProject makes another server the project's home.
-func (f *Federation) MoveProject(ctx context.Context, project db.Project, peerID int64) error {
+// moveTarget is the server a project can move to, or why it can't move
+// there.
+func (f *Federation) moveTarget(ctx context.Context, project db.Project, peerID int64) (*db.Peer, error) {
 	targets, err := f.MoveTargets(ctx, project)
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	var to *db.Peer
 
 	for i := range targets {
 		if targets[i].ID == peerID {
-			to = &targets[i]
+			return &targets[i], nil
 		}
 	}
 
-	if to == nil {
-		return errors.New("the project can only move to a public server that keeps a copy for its members there")
+	return nil, errors.New("the project can only move to a public server that keeps a copy for its members there")
+}
+
+// MoveProject makes another server the project's home.
+func (f *Federation) MoveProject(ctx context.Context, project db.Project, peerID int64) error {
+	to, err := f.moveTarget(ctx, project, peerID)
+	if err != nil {
+		return err
 	}
 
 	followers, err := f.Store.ProjectFollowers(ctx, project.ID)
