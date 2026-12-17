@@ -220,6 +220,7 @@ The web interface shows a guest as their name followed by `(Guest)`, as in `Tyle
 A Share button on the task's page opens `/browse/{key}/shares`, which lists the issue's shares that haven't been revoked, with each one's name, creator, creation time, last use, and expiry.
 Any member can see the list.
 The share's creator and the project's administrators see each share's link with a Copy button, and can replace or revoke it, after a page that asks first.
+In a federated project, they see a link for each server that serves the share, as [Shares across servers](#shares-across-servers) describes.
 An expired share stays in the list, without its link, until someone revokes it.
 A new share, from `/browse/{key}/shares/new`, needs a name of up to 100 characters and an expiry: 7, 30, or 90 days, a year, or never.
 The expiry is fixed once the share exists.
@@ -387,6 +388,26 @@ Attachment IDs belong to the server that numbered them, so a replica stores text
 It rewrites links to the home's `/secure/attachment/{id}` when it applies text from the home, and back when it sends text home.
 A replica downloads each file from the home with a signed request, in the background, and checks it against its SHA-256 digest.
 An upload on a replica goes to the home first as a signed POST of the file's bytes, and the replica keeps its own copy of the file without downloading it back.
+
+### Shares across servers
+
+A share belongs to the project, like a comment, so every copy has it.
+Making, replacing, and revoking a share log the share's whole state, and replicas apply it, matching the share by the home's URL for it, `/federation/shares/{id}`.
+A member of a replica makes, replaces, and revokes shares through the home, which applies the same rules as for its own members: any member makes one, and its creator and the project's administrators change it.
+Each server that has a copy and guests can reach serves the share at a link of its own, with its own ID for the share and a token from its own key.
+Revoking or replacing a share on the home reaches every copy through the log.
+
+The Share page lists a share's links, one for each server that serves it, labeled by host, with when a guest last opened each.
+The home asks every server that follows the project for its link, and a replica asks the home, with a signed `GET /federation/shares/link` naming the share and the member.
+A server answers only the project's home, or on the home only a follower, and only for a member who may see the link: the share's creator or a project administrator.
+Each request has three seconds, and a server that doesn't answer gets a row saying so instead of a link.
+A local server serves no links, so nobody asks it, and its Share page exists only once it connects to a public server.
+Until something serves the project's links, the page says so and suggests hosting the project.
+
+A guest has no actor, so the server whose link they used sends their comment to the home as its own server actor, naming the share.
+The home accepts it only from a server that follows the project, for a share that still works, on the share's issue.
+On a replica, a guest's comment belongs to the replica's copy of the share, or carries the guest's name when the replica doesn't have the share, such as one revoked before it joined.
+If the home can't be reached, the guest's comment isn't saved, and the guest page says so and keeps their text.
 
 ### Leaving and deleting
 
@@ -764,7 +785,7 @@ Tables:
 - `api_keys`: the key hash, name, principal, access, expiry, revocation, and last use.
 - `api_key_projects`: the projects a limited key can reach.
 - `reset_links`: the token hash, user, and expiry.
-- `shares`: the issue, the guest's name, the creator's membership, the link generation, the expiry, the revocation, and the last use.
+- `shares`: the issue, the guest's name, the creator's membership, the link generation, the expiry, the revocation, and the last use, and on a replica the home's URL for the share.
 - `sessions`: owned by `scs/pgxstore`.
 - `federation`: one row, with whether federation is on and the server's key pair, and on a local server the public server it connected to and its name there.
 - `peers`: approved servers, with their kind, host, base URL, public key, and last contact.
@@ -941,7 +962,7 @@ Renovate opens dependency updates weekly.
 - Watchers, issue links other than parents, and editing or deleting comments.
 - Saved filters.
 - Translating JQL to SQL.
-- The rest of [the federation proposal](federation.md): queueing changes while a replica's home is unreachable, share links on replicas, leaving a project from a replica, and moving or forking a project.
+- The rest of [the federation proposal](federation.md): queueing changes while a replica's home is unreachable, leaving a project from a replica, and moving or forking a project.
 
 ## Open risks
 

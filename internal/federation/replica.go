@@ -582,13 +582,25 @@ func (a *applier) comment(ctx context.Context, n *Note) (bool, error) {
 		return false, err
 	}
 
-	var guest *string
-	if author == nil {
+	// A guest's comment belongs to this server's copy of their share, if it
+	// has one, and otherwise carries the guest's name.
+	var (
+		share *int64
+		guest *string
+	)
+
+	if author == nil && n.Share != "" {
+		if s, err := a.q.GetShareByObjectURL(ctx, &n.Share); err == nil {
+			share = &s.ID
+		}
+	}
+
+	if author == nil && share == nil {
 		guest = new(cmpOr(n.Guest, "guest"))
 	}
 
 	_, err = a.q.ReplicaInsertComment(ctx, db.ReplicaInsertCommentParams{
-		ProjectID: a.project.ID, IssueID: issue.ID, AuthorID: author, GuestName: guest, Body: a.localize(ctx, n.Content),
+		ProjectID: a.project.ID, IssueID: issue.ID, AuthorID: author, ShareID: share, GuestName: guest, Body: a.localize(ctx, n.Content),
 		ObjectUrl: &n.ID, CreatedAt: n.Published,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -674,6 +686,13 @@ func (a *applier) snapshot(ctx context.Context, snap Snapshot) error {
 		}
 	}
 
+	// Shares come before comments, so a guest's comment finds its share.
+	for i := range snap.Shares {
+		if err := a.share(ctx, &snap.Shares[i]); err != nil {
+			return err
+		}
+	}
+
 	for i := range snap.Comments {
 		if _, err := a.comment(ctx, &snap.Comments[i]); err != nil {
 			return err
@@ -720,24 +739,7 @@ func (a *applier) entry(ctx context.Context, e Entry) error {
 		return a.history(ctx, issue, History{Actor: e.Actor, Guest: e.Guest, Field: "created", Published: e.Published})
 
 	case store.EventIssueUpdated:
-		if e.Ticket == nil {
-			return errors.New("an updated issue has no ticket")
-		}
-
-		issue, err := a.issue(ctx, e.Number)
-		if err != nil {
-			return err
-		}
-
-		if err := a.setIssue(ctx, issue, e.Ticket); err != nil {
-			return err
-		}
-
-		for _, h := range e.History {
-			if err := a.history(ctx, issue, h); err != nil {
-				return err
-			}
-		}
+		return a.updatedIssue(ctx, e)
 
 	case store.EventIssueDeleted:
 		issue, err := a.issue(ctx, e.Number)
@@ -752,25 +754,7 @@ func (a *applier) entry(ctx context.Context, e Entry) error {
 		return a.q.DeleteIssue(ctx, issue.ID)
 
 	case store.EventCommentAdded:
-		if e.Note == nil {
-			return errors.New("an added comment has no note")
-		}
-
-		added, err := a.comment(ctx, e.Note)
-		if err != nil || !added {
-			return err
-		}
-
-		issue, err := a.issue(ctx, e.Note.Number)
-		if err != nil {
-			return err
-		}
-
-		if err := a.q.TouchIssue(ctx, issue.ID); err != nil {
-			return err
-		}
-
-		return a.history(ctx, issue, History{Actor: e.Actor, Guest: e.Guest, Field: "comment", New: &e.Note.Content, Published: e.Published})
+		return a.addedComment(ctx, e)
 
 	case store.EventAttachmentAdded:
 		if e.Attachment == nil {
@@ -802,9 +786,63 @@ func (a *applier) entry(ctx context.Context, e Entry) error {
 
 	case store.EventProjectRenamed:
 		return a.q.RenameProject(ctx, db.RenameProjectParams{ID: a.project.ID, Name: e.Name})
+
+	case store.EventShareSaved:
+		if e.Share == nil {
+			return errors.New("a saved share has no share")
+		}
+
+		return a.share(ctx, e.Share)
 	}
 
 	return nil
+}
+
+// updatedIssue applies an edit to an issue and its history entries.
+func (a *applier) updatedIssue(ctx context.Context, e Entry) error {
+	if e.Ticket == nil {
+		return errors.New("an updated issue has no ticket")
+	}
+
+	issue, err := a.issue(ctx, e.Number)
+	if err != nil {
+		return err
+	}
+
+	if err := a.setIssue(ctx, issue, e.Ticket); err != nil {
+		return err
+	}
+
+	for _, h := range e.History {
+		if err := a.history(ctx, issue, h); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// addedComment applies a new comment, once.
+func (a *applier) addedComment(ctx context.Context, e Entry) error {
+	if e.Note == nil {
+		return errors.New("an added comment has no note")
+	}
+
+	added, err := a.comment(ctx, e.Note)
+	if err != nil || !added {
+		return err
+	}
+
+	issue, err := a.issue(ctx, e.Note.Number)
+	if err != nil {
+		return err
+	}
+
+	if err := a.q.TouchIssue(ctx, issue.ID); err != nil {
+		return err
+	}
+
+	return a.history(ctx, issue, History{Actor: e.Actor, Guest: e.Guest, Field: "comment", New: &e.Note.Content, Published: e.Published})
 }
 
 // replicaTimeout is how long a replica waits for its home to answer a change.

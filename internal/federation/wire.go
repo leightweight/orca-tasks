@@ -53,6 +53,7 @@ type Note struct {
 	Number    int32     `json:"number"`
 	Author    *Person   `json:"attributedTo,omitempty"`
 	Guest     string    `json:"guest,omitempty"`
+	Share     string    `json:"share,omitempty"`
 	Content   string    `json:"content"`
 	Published time.Time `json:"published"`
 }
@@ -102,6 +103,7 @@ type Entry struct {
 	Note       *Note     `json:"note,omitempty"`
 	Attachment *Document `json:"attachment,omitempty"`
 	Member     *Member   `json:"member,omitempty"`
+	Share      *ShareDoc `json:"share,omitempty"`
 	Name       string    `json:"name,omitempty"`
 }
 
@@ -123,6 +125,7 @@ type Snapshot struct {
 	Comments    []Note     `json:"comments"`
 	History     []History  `json:"history"`
 	Attachments []Document `json:"attachments"`
+	Shares      []ShareDoc `json:"shares"`
 }
 
 // Activity is a request one server sends another's inbox.
@@ -395,6 +398,10 @@ func (f *Federation) entry(ctx context.Context, p *people, row db.ProjectLog) (E
 			Type: "Note", ID: f.commentURL(c.ID, c.ObjectURL), Number: e.Number, Author: author, Guest: c.Guest,
 			Content: c.Body, Published: c.Created,
 		}
+
+		if c.Share != nil {
+			out.Note.Share = f.shareURL(*c.Share, nil)
+		}
 	}
 
 	if a := e.Attachment; a != nil {
@@ -406,6 +413,12 @@ func (f *Federation) entry(ctx context.Context, p *people, row db.ProjectLog) (E
 		out.Attachment = &Document{
 			Type: "Document", ID: f.attachmentURL(a.ID, a.ObjectURL), Number: e.Number, Uploader: uploader,
 			Name: a.Filename, MediaType: a.MimeType, Size: a.Size, SHA256: a.SHA256, Published: a.Created,
+		}
+	}
+
+	if e.Share != nil {
+		if out.Share, err = f.shareDoc(ctx, p, e.Number, e.Share, nil); err != nil {
+			return Entry{}, err
 		}
 	}
 

@@ -120,8 +120,8 @@ func (w *Web) writeFailed(rw http.ResponseWriter, r *http.Request, back string, 
 	w.serverError(rw, r, err)
 }
 
-// homeHost is the host of a replica's home, or empty for a project whose
-// home is this server.
+// homeHost is the host of a replica's home, or a local server's name, or
+// empty for a project whose home is this server.
 func homeHost(p db.Project) string {
 	if p.HomeUrl == nil {
 		return ""
@@ -130,6 +130,13 @@ func homeHost(p db.Project) string {
 	u, err := url.Parse(*p.HomeUrl)
 	if err != nil {
 		return ""
+	}
+
+	// A local server's URLs are under its public server's, at
+	// /federation/local/{name}, and it goes by its name.
+	if rest, ok := strings.CutPrefix(u.Path, "/federation/local/"); ok {
+		name, _, _ := strings.Cut(rest, "/")
+		return name
 	}
 
 	return u.Host
@@ -148,10 +155,11 @@ type projectPage struct {
 	// one from leaving or stepping down.
 	Admins int
 
-	// On a local server connected to a public one, the public server, and
-	// whether it keeps a mirror of the project.
-	HostURL string
-	Hosted  bool
+	// On a local server connected to a public one, the public server, its
+	// host, and whether it keeps a mirror of the project.
+	HostURL  string
+	HostName string
+	Hosted   bool
 }
 
 // Admin reports whether the signed-in user administers the project. A
@@ -411,6 +419,7 @@ func (w *Web) projectSettings(rw http.ResponseWriter, r *http.Request) {
 		linked, err := w.Federation.HostLinked(r.Context())
 		if err == nil && linked {
 			page.HostURL = w.Federation.HostURL()
+			page.HostName = strings.TrimPrefix(strings.TrimPrefix(page.HostURL, "https://"), "http://")
 			page.Hosted, err = w.Federation.Hosted(r.Context(), row.Project)
 		}
 

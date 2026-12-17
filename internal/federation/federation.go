@@ -51,6 +51,10 @@ type Federation struct {
 	// Client makes requests to other servers. Tests replace its transport.
 	Client *http.Client
 
+	// ShareLinks makes this server's share link tokens. Local mode has none,
+	// since guests can't reach it.
+	ShareLinks *auth.ShareLinks
+
 	identity atomic.Pointer[identity]
 
 	// own is this server's identity before it connects to a public server, and

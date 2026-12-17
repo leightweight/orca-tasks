@@ -37,7 +37,7 @@ func (q *Queries) GetAttachment(ctx context.Context, id int64) (Attachment, erro
 }
 
 const getShare = `-- name: GetShare :one
-SELECT   s.id, s.project_id, s.issue_id, s.creator_id, s.name, s.generation, s.created_at, s.expires_at, s.revoked_at, s.last_used_at
+SELECT   s.id, s.project_id, s.issue_id, s.creator_id, s.name, s.generation, s.created_at, s.expires_at, s.revoked_at, s.last_used_at, s.object_url
         ,i.id, i.project_id, i.number, i.summary, i.description, i.status_id, i.type_id, i.priority_id, i.reporter_id, i.assignee_id, i.labels, i.created_at, i.updated_at, i.parent_id
         ,m.key          AS  project_key
         ,r.display_name AS  reporter_name
@@ -77,6 +77,7 @@ func (q *Queries) GetShare(ctx context.Context, id int64) (GetShareRow, error) {
 		&i.Share.ExpiresAt,
 		&i.Share.RevokedAt,
 		&i.Share.LastUsedAt,
+		&i.Share.ObjectUrl,
 		&i.Issue.ID,
 		&i.Issue.ProjectID,
 		&i.Issue.Number,
@@ -98,17 +99,44 @@ func (q *Queries) GetShare(ctx context.Context, id int64) (GetShareRow, error) {
 	return i, err
 }
 
+const getShareByID = `-- name: GetShareByID :one
+SELECT  id, project_id, issue_id, creator_id, name, generation, created_at, expires_at, revoked_at, last_used_at, object_url
+FROM    shares
+WHERE   id = $1
+`
+
+func (q *Queries) GetShareByID(ctx context.Context, id int64) (Share, error) {
+	row := q.db.QueryRow(ctx, getShareByID, id)
+	var i Share
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.IssueID,
+		&i.CreatorID,
+		&i.Name,
+		&i.Generation,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.RevokedAt,
+		&i.LastUsedAt,
+		&i.ObjectUrl,
+	)
+	return i, err
+}
+
 const insertGuestComment = `-- name: InsertGuestComment :one
 INSERT INTO comments
     (project_id
     ,issue_id
     ,share_id
-    ,body)
+    ,body
+    ,object_url)
 VALUES
     ($1
     ,$2
     ,$3::BIGINT
-    ,$4)
+    ,$4
+    ,$5)
 RETURNING
     id, project_id, issue_id, author_id, body, created_at, updated_at, share_id, object_url, guest_name
 `
@@ -118,14 +146,18 @@ type InsertGuestCommentParams struct {
 	IssueID   int64
 	ShareID   int64
 	Body      string
+	ObjectUrl *string
 }
 
+// A guest's comment. One a guest made on a replica has the replica's URL
+// for it.
 func (q *Queries) InsertGuestComment(ctx context.Context, arg InsertGuestCommentParams) (Comment, error) {
 	row := q.db.QueryRow(ctx, insertGuestComment,
 		arg.ProjectID,
 		arg.IssueID,
 		arg.ShareID,
 		arg.Body,
+		arg.ObjectUrl,
 	)
 	var i Comment
 	err := row.Scan(
@@ -159,7 +191,7 @@ VALUES
     ,$5
     ,$6)
 RETURNING
-    id, project_id, issue_id, creator_id, name, generation, created_at, expires_at, revoked_at, last_used_at
+    id, project_id, issue_id, creator_id, name, generation, created_at, expires_at, revoked_at, last_used_at, object_url
 `
 
 type InsertShareParams struct {
@@ -192,12 +224,13 @@ func (q *Queries) InsertShare(ctx context.Context, arg InsertShareParams) (Share
 		&i.ExpiresAt,
 		&i.RevokedAt,
 		&i.LastUsedAt,
+		&i.ObjectUrl,
 	)
 	return i, err
 }
 
 const listShares = `-- name: ListShares :many
-SELECT   s.id, s.project_id, s.issue_id, s.creator_id, s.name, s.generation, s.created_at, s.expires_at, s.revoked_at, s.last_used_at
+SELECT   s.id, s.project_id, s.issue_id, s.creator_id, s.name, s.generation, s.created_at, s.expires_at, s.revoked_at, s.last_used_at, s.object_url
         ,u.display_name                     AS  creator_name
         ,COALESCE(u.owner_id, u.id)::BIGINT AS  creator_account
 FROM        shares      s
@@ -237,6 +270,7 @@ func (q *Queries) ListShares(ctx context.Context, issueID int64) ([]ListSharesRo
 			&i.Share.ExpiresAt,
 			&i.Share.RevokedAt,
 			&i.Share.LastUsedAt,
+			&i.Share.ObjectUrl,
 			&i.CreatorName,
 			&i.CreatorAccount,
 		); err != nil {

@@ -632,6 +632,31 @@ func (q *Queries) GetProjectByHomeURL(ctx context.Context, homeUrl *string) (Pro
 	return i, err
 }
 
+const getShareByObjectURL = `-- name: GetShareByObjectURL :one
+SELECT  id, project_id, issue_id, creator_id, name, generation, created_at, expires_at, revoked_at, last_used_at, object_url
+FROM    shares
+WHERE   object_url = $1
+`
+
+func (q *Queries) GetShareByObjectURL(ctx context.Context, objectUrl *string) (Share, error) {
+	row := q.db.QueryRow(ctx, getShareByObjectURL, objectUrl)
+	var i Share
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.IssueID,
+		&i.CreatorID,
+		&i.Name,
+		&i.Generation,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.RevokedAt,
+		&i.LastUsedAt,
+		&i.ObjectUrl,
+	)
+	return i, err
+}
+
 const hasLocalMembers = `-- name: HasLocalMembers :one
 SELECT  EXISTS (
             SELECT  1
@@ -1450,6 +1475,7 @@ INSERT INTO comments
     (project_id
     ,issue_id
     ,author_id
+    ,share_id
     ,guest_name
     ,body
     ,object_url
@@ -1463,7 +1489,8 @@ VALUES
     ,$5
     ,$6
     ,$7
-    ,$7)
+    ,$8
+    ,$8)
 ON CONFLICT (object_url) DO NOTHING
 RETURNING
     id, project_id, issue_id, author_id, body, created_at, updated_at, share_id, object_url, guest_name
@@ -1473,6 +1500,7 @@ type ReplicaInsertCommentParams struct {
 	ProjectID int64
 	IssueID   int64
 	AuthorID  *int64
+	ShareID   *int64
 	GuestName *string
 	Body      string
 	ObjectUrl *string
@@ -1484,6 +1512,7 @@ func (q *Queries) ReplicaInsertComment(ctx context.Context, arg ReplicaInsertCom
 		arg.ProjectID,
 		arg.IssueID,
 		arg.AuthorID,
+		arg.ShareID,
 		arg.GuestName,
 		arg.Body,
 		arg.ObjectUrl,
@@ -1671,6 +1700,63 @@ func (q *Queries) ReplicaUpdateIssue(ctx context.Context, arg ReplicaUpdateIssue
 		arg.Labels,
 		arg.UpdatedAt,
 		arg.ID,
+	)
+	return err
+}
+
+const replicaUpsertShare = `-- name: ReplicaUpsertShare :exec
+INSERT INTO shares
+    (project_id
+    ,issue_id
+    ,creator_id
+    ,name
+    ,generation
+    ,created_at
+    ,expires_at
+    ,revoked_at
+    ,object_url)
+VALUES
+    ($1
+    ,$2
+    ,$3
+    ,$4
+    ,$5
+    ,$6
+    ,$7
+    ,$8
+    ,$9)
+ON CONFLICT (object_url) DO
+    UPDATE SET
+         name       = excluded.name
+        ,generation = excluded.generation
+        ,expires_at = excluded.expires_at
+        ,revoked_at = excluded.revoked_at
+`
+
+type ReplicaUpsertShareParams struct {
+	ProjectID  int64
+	IssueID    int64
+	CreatorID  int64
+	Name       string
+	Generation int32
+	CreatedAt  time.Time
+	ExpiresAt  *time.Time
+	RevokedAt  *time.Time
+	ObjectUrl  *string
+}
+
+// A share as the home sent it, or its new state.
+func (q *Queries) ReplicaUpsertShare(ctx context.Context, arg ReplicaUpsertShareParams) error {
+	_, err := q.db.Exec(ctx, replicaUpsertShare,
+		arg.ProjectID,
+		arg.IssueID,
+		arg.CreatorID,
+		arg.Name,
+		arg.Generation,
+		arg.CreatedAt,
+		arg.ExpiresAt,
+		arg.RevokedAt,
+		arg.ObjectUrl,
 	)
 	return err
 }
@@ -2062,6 +2148,55 @@ func (q *Queries) SnapshotIssues(ctx context.Context, projectID int64) ([]Snapsh
 			&i.Issue.UpdatedAt,
 			&i.Issue.ParentID,
 			&i.ParentNumber,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const snapshotShares = `-- name: SnapshotShares :many
+SELECT   s.id, s.project_id, s.issue_id, s.creator_id, s.name, s.generation, s.created_at, s.expires_at, s.revoked_at, s.last_used_at, s.object_url
+        ,i.number   AS  issue_number
+FROM        shares  s
+INNER JOIN  issues  i   ON  i.id = s.issue_id
+WHERE   s.project_id = $1
+        AND s.revoked_at IS NULL
+ORDER BY s.id
+`
+
+type SnapshotSharesRow struct {
+	Share       Share
+	IssueNumber int32
+}
+
+// A project's shares that haven't been revoked, with their issues' numbers.
+func (q *Queries) SnapshotShares(ctx context.Context, projectID int64) ([]SnapshotSharesRow, error) {
+	rows, err := q.db.Query(ctx, snapshotShares, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SnapshotSharesRow{}
+	for rows.Next() {
+		var i SnapshotSharesRow
+		if err := rows.Scan(
+			&i.Share.ID,
+			&i.Share.ProjectID,
+			&i.Share.IssueID,
+			&i.Share.CreatorID,
+			&i.Share.Name,
+			&i.Share.Generation,
+			&i.Share.CreatedAt,
+			&i.Share.ExpiresAt,
+			&i.Share.RevokedAt,
+			&i.Share.LastUsedAt,
+			&i.Share.ObjectUrl,
+			&i.IssueNumber,
 		); err != nil {
 			return nil, err
 		}

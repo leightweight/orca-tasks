@@ -427,6 +427,7 @@ INSERT INTO comments
     (project_id
     ,issue_id
     ,author_id
+    ,share_id
     ,guest_name
     ,body
     ,object_url
@@ -436,6 +437,7 @@ VALUES
     (@project_id
     ,@issue_id
     ,sqlc.narg(author_id)
+    ,sqlc.narg(share_id)
     ,sqlc.narg(guest_name)
     ,@body
     ,@object_url
@@ -737,3 +739,47 @@ SELECT  EXISTS (
 UPDATE  projects
 SET     mirror = @mirror
 WHERE   id = @id;
+
+-- name: SnapshotShares :many
+-- A project's shares that haven't been revoked, with their issues' numbers.
+SELECT   sqlc.embed(s)
+        ,i.number   AS  issue_number
+FROM        shares  s
+INNER JOIN  issues  i   ON  i.id = s.issue_id
+WHERE   s.project_id = @project_id
+        AND s.revoked_at IS NULL
+ORDER BY s.id;
+
+-- name: ReplicaUpsertShare :exec
+-- A share as the home sent it, or its new state.
+INSERT INTO shares
+    (project_id
+    ,issue_id
+    ,creator_id
+    ,name
+    ,generation
+    ,created_at
+    ,expires_at
+    ,revoked_at
+    ,object_url)
+VALUES
+    (@project_id
+    ,@issue_id
+    ,@creator_id
+    ,@name
+    ,@generation
+    ,@created_at
+    ,sqlc.narg(expires_at)
+    ,sqlc.narg(revoked_at)
+    ,@object_url)
+ON CONFLICT (object_url) DO
+    UPDATE SET
+         name       = excluded.name
+        ,generation = excluded.generation
+        ,expires_at = excluded.expires_at
+        ,revoked_at = excluded.revoked_at;
+
+-- name: GetShareByObjectURL :one
+SELECT  *
+FROM    shares
+WHERE   object_url = @object_url;

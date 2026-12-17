@@ -61,6 +61,7 @@ func (f *Federation) Register(mux *http.ServeMux) {
 	signed("POST /federation/inbox", f.inbox)
 	signed("GET /federation/projects/{id}/snapshot", f.snapshot)
 	signed("GET /federation/projects/{id}/log", f.log)
+	signed("GET /federation/shares/link", f.serveShareLink)
 
 	// A local server redeems a host token, then keeps a connection open.
 	mux.HandleFunc("POST /federation/local/redeem", f.redeem)

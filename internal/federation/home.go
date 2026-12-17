@@ -205,6 +205,7 @@ func (f *Federation) buildSnapshot(ctx context.Context, q *db.Queries, project d
 		Comments:    []Note{},
 		History:     []History{},
 		Attachments: []Document{},
+		Shares:      []ShareDoc{},
 	}
 
 	p := f.people(q)
@@ -261,10 +262,16 @@ func (f *Federation) buildSnapshot(ctx context.Context, q *db.Queries, project d
 			return snap, err
 		}
 
-		snap.Comments = append(snap.Comments, Note{
+		note := Note{
 			Type: "Note", ID: f.commentURL(c.ID, c.ObjectUrl), Number: row.IssueNumber, Author: author,
 			Guest: guestName(c.GuestName, row.ShareName), Content: c.Body, Published: c.CreatedAt,
-		})
+		}
+
+		if c.ShareID != nil {
+			note.Share = f.shareURL(*c.ShareID, nil)
+		}
+
+		snap.Comments = append(snap.Comments, note)
 	}
 
 	history, err := q.SnapshotHistory(ctx, project.ID)
@@ -306,6 +313,24 @@ func (f *Federation) buildSnapshot(ctx context.Context, q *db.Queries, project d
 		})
 	}
 
+	shares, err := q.SnapshotShares(ctx, project.ID)
+	if err != nil {
+		return snap, err
+	}
+
+	for _, row := range shares {
+		sh := row.Share
+
+		d, err := f.shareDoc(ctx, p, row.IssueNumber, &store.ShareState{
+			ID: sh.ID, Creator: sh.CreatorID, Name: sh.Name, Generation: sh.Generation,
+			Created: sh.CreatedAt, Expires: sh.ExpiresAt, Revoked: sh.RevokedAt,
+		}, sh.ObjectUrl)
+		if err != nil {
+			return snap, err
+		}
+
+		snap.Shares = append(snap.Shares, *d)
+	}
 	return snap, nil
 }
 
@@ -411,25 +436,39 @@ func (f *Federation) change(ctx context.Context, peer db.Peer, a Activity) (int,
 		return 0, nil, err
 	}
 
-	principal, membership, err := f.member(ctx, peer, project, a.Actor)
-	if err != nil {
-		return 0, nil, err
-	}
-
 	ctx = store.WithOrigin(ctx, a.ID)
 	answer := Answer{Type: "Accept", Object: a.ID}
 
-	switch a.Type {
-	case "Offer":
-		answer.Result, err = f.offer(ctx, project, membership, a)
-	case "Update":
-		err = f.update(ctx, project, membership, a)
-	case "Create":
-		err = f.comment(ctx, project, membership, a)
-	case "Delete":
-		err = f.deleteIssue(ctx, project, principal, a)
-	case "Remove":
-		err = f.removeAttachment(ctx, project, principal, membership, a)
+	// A guest has no actor, so the server they used sends their comment.
+	if a.Type == "Create" && a.Actor == peer.BaseUrl+"/federation/actor" {
+		err = f.guestComment(ctx, peer, project, a)
+	} else {
+		var (
+			principal  db.Principal
+			membership db.Membership
+		)
+
+		principal, membership, err = f.member(ctx, peer, project, a.Actor)
+		if err != nil {
+			return 0, nil, err
+		}
+
+		switch {
+		case a.Type == "Offer":
+			answer.Result, err = f.offer(ctx, project, membership, a)
+		case a.Type == "Create" && objectType(a) == "Share":
+			answer.Result, err = f.createShare(ctx, project, membership, a)
+		case a.Type == "Update" && objectType(a) == "Share":
+			err = f.changeShare(ctx, project, principal, membership, a)
+		case a.Type == "Update":
+			err = f.update(ctx, project, membership, a)
+		case a.Type == "Create":
+			err = f.comment(ctx, project, membership, a)
+		case a.Type == "Delete":
+			err = f.deleteIssue(ctx, project, principal, a)
+		case a.Type == "Remove":
+			err = f.removeAttachment(ctx, project, principal, membership, a)
+		}
 	}
 
 	if err != nil {

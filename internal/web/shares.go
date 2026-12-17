@@ -20,6 +20,14 @@ type sharesPage struct {
 	Key     string
 	Summary string
 	Shares  []shareView
+
+	// Hosts is whether links come from more than one server, so the page
+	// names the server each one is on.
+	Hosts bool
+
+	// HostURL is, on a local server, the public server that could host the
+	// project, for a share no server serves links for yet.
+	HostURL string
 }
 
 type shareView struct {
@@ -32,15 +40,25 @@ type shareView struct {
 	LastUsed  *time.Time
 	CanManage bool
 
-	// Link is the share's link, for the people who can manage it.
-	Link string
+	// Links are the share's links, one for each server that serves it, for
+	// the people who can manage it.
+	Links []shareLink
+}
+
+// shareLink is one server's link for a share, or why it has none.
+type shareLink struct {
+	Host     string
+	URL      string
+	LastUsed *time.Time
+	Problem  string
 }
 
 // sharedTask is a task the signed-in user can see, with their membership in
-// its project, for the pages that manage its shares. Local mode has no
-// sharing, so its share pages don't exist.
+// its project, for the pages that manage its shares. A local server serves
+// no links, so its share pages exist only once it connects to a public
+// server, which can.
 func (w *Web) sharedTask(rw http.ResponseWriter, r *http.Request) (db.VisibleIssuesRow, db.Membership, bool) {
-	if w.ShareLinks == nil {
+	if w.ShareLinks == nil && !w.Federation.IsLocalServer() {
 		w.notFound(rw, r)
 		return db.VisibleIssuesRow{}, db.Membership{}, false
 	}
@@ -59,9 +77,25 @@ func (w *Web) sharedTask(rw http.ResponseWriter, r *http.Request) (db.VisibleIss
 	return row, m.Membership, true
 }
 
-// shareLink is the URL a guest opens.
-func (w *Web) shareLink(s db.Share) string {
-	return w.BaseURL + "/s/" + strconv.FormatInt(s.ID, 10) + "/" + w.ShareLinks.Token(s.ID, s.Generation)
+// shareLinks are a share's links: this server's, if it serves links, then
+// the other servers' that keep the project.
+func (w *Web) shareLinks(r *http.Request, project db.Project, share db.Share, user *db.Principal) ([]shareLink, error) {
+	var links []shareLink
+
+	if w.ShareLinks != nil {
+		links = append(links, shareLink{Host: w.Federation.Host(), URL: w.Federation.ShareLink(share), LastUsed: share.LastUsedAt})
+	}
+
+	remote, err := w.Federation.RemoteShareLinks(r.Context(), project, share, *user)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, l := range remote {
+		links = append(links, shareLink{Host: l.Host, URL: l.Link, LastUsed: l.LastUsed, Problem: l.Problem})
+	}
+
+	return links, nil
 }
 
 // mayManageShare reports whether a member can see a share's link, replace it,
@@ -86,6 +120,12 @@ func (w *Web) shares(rw http.ResponseWriter, r *http.Request) {
 	now := w.Now()
 	page := sharesPage{Key: issueKey(row), Summary: row.Issue.Summary}
 
+	project, err := w.Store.GetProject(r.Context(), row.Issue.ProjectID)
+	if err != nil {
+		w.serverError(rw, r, err)
+		return
+	}
+
 	for _, s := range shares {
 		v := shareView{
 			ID:        s.Share.ID,
@@ -99,10 +139,25 @@ func (w *Web) shares(rw http.ResponseWriter, r *http.Request) {
 		}
 
 		if v.CanManage && !v.Expired {
-			v.Link = w.shareLink(s.Share)
+			if v.Links, err = w.shareLinks(r, project, s.Share, user); err != nil {
+				w.serverError(rw, r, err)
+				return
+			}
+
+			for _, l := range v.Links {
+				if l.LastUsed != nil && (v.LastUsed == nil || l.LastUsed.After(*v.LastUsed)) {
+					v.LastUsed = l.LastUsed
+				}
+			}
+
+			page.Hosts = page.Hosts || len(v.Links) > 1 || (len(v.Links) == 1 && w.ShareLinks == nil)
 		}
 
 		page.Shares = append(page.Shares, v)
+	}
+
+	if w.ShareLinks == nil {
+		page.HostURL = w.Federation.HostURL()
 	}
 
 	w.render(rw, r, http.StatusOK, "shares", "Share "+page.Key, page)
@@ -158,7 +213,7 @@ func (w *Web) createShare(rw http.ResponseWriter, r *http.Request) {
 		expires = new(now.Add(time.Duration(days) * 24 * time.Hour))
 	}
 
-	share, err := w.Store.InsertShare(r.Context(), db.InsertShareParams{
+	share, err := w.Store.CreateShare(r.Context(), row.Issue, db.InsertShareParams{
 		ProjectID: row.Issue.ProjectID,
 		IssueID:   row.Issue.ID,
 		CreatorID: membership.ID,
@@ -166,6 +221,11 @@ func (w *Web) createShare(rw http.ResponseWriter, r *http.Request) {
 		ExpiresAt: expires,
 		CreatedAt: now,
 	})
+	if store.IsFederationError(err) {
+		again(capitalize(err.Error()) + ".")
+		return
+	}
+
 	if err != nil {
 		w.serverError(rw, r, err)
 		return
@@ -176,37 +236,37 @@ func (w *Web) createShare(rw http.ResponseWriter, r *http.Request) {
 
 // managedShare finds the share the path names on the path's task, if the
 // signed-in user can manage it.
-func (w *Web) managedShare(rw http.ResponseWriter, r *http.Request) (db.VisibleIssuesRow, db.ListSharesRow, bool) {
+func (w *Web) managedShare(rw http.ResponseWriter, r *http.Request) (db.VisibleIssuesRow, db.ListSharesRow, db.Membership, bool) {
 	row, membership, ok := w.sharedTask(rw, r)
 	if !ok {
-		return row, db.ListSharesRow{}, false
+		return row, db.ListSharesRow{}, membership, false
 	}
 
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		w.notFound(rw, r)
-		return row, db.ListSharesRow{}, false
+		return row, db.ListSharesRow{}, membership, false
 	}
 
 	shares, err := w.Store.ListShares(r.Context(), row.Issue.ID)
 	if err != nil {
 		w.serverError(rw, r, err)
-		return row, db.ListSharesRow{}, false
+		return row, db.ListSharesRow{}, membership, false
 	}
 
 	for _, s := range shares {
 		if s.Share.ID == id && mayManageShare(s, currentUser(r.Context()), membership) {
-			return row, s, true
+			return row, s, membership, true
 		}
 	}
 
 	w.notFound(rw, r)
 
-	return row, db.ListSharesRow{}, false
+	return row, db.ListSharesRow{}, membership, false
 }
 
 func (w *Web) confirmShareChange(rw http.ResponseWriter, r *http.Request) {
-	row, s, ok := w.managedShare(rw, r)
+	row, s, _, ok := w.managedShare(rw, r)
 	if !ok {
 		return
 	}
@@ -234,30 +294,42 @@ func (w *Web) confirmShareChange(rw http.ResponseWriter, r *http.Request) {
 }
 
 func (w *Web) changeShare(rw http.ResponseWriter, r *http.Request) {
-	row, s, ok := w.managedShare(rw, r)
+	row, s, membership, ok := w.managedShare(rw, r)
 	if !ok {
 		return
 	}
 
 	back := "/browse/" + issueKey(row) + "/shares"
+	change := store.ShareChange{At: w.Now()}
+
+	var done string
 
 	switch r.PathValue("action") {
 	case "replace":
-		if _, err := w.Store.NewShareGeneration(r.Context(), s.Share.ID); err != nil {
-			w.serverError(rw, r, err)
-			return
-		}
-
-		w.redirect(rw, r, back+"#share-"+strconv.FormatInt(s.Share.ID, 10),
-			"Replaced "+s.Share.Name+"'s link. The old one no longer works, so send them the new one.")
+		change.Replace = true
+		done = "Replaced " + s.Share.Name + "'s link. The old one no longer works, so send them the new one."
 	case "revoke":
-		if err := w.Store.RevokeShare(r.Context(), db.RevokeShareParams{ID: s.Share.ID, RevokedAt: w.Now()}); err != nil {
-			w.serverError(rw, r, err)
-			return
-		}
-
-		w.redirect(rw, r, back, "Revoked "+s.Share.Name+"'s link.")
+		change.Revoke = true
+		done = "Revoked " + s.Share.Name + "'s link."
 	default:
 		w.notFound(rw, r)
+		return
 	}
+
+	err := w.Store.ChangeShare(r.Context(), membership.ID, s.Share, change)
+	if store.IsFederationError(err) {
+		w.redirectError(rw, r, back, capitalize(err.Error())+".")
+		return
+	}
+
+	if err != nil {
+		w.serverError(rw, r, err)
+		return
+	}
+
+	if change.Replace {
+		back += "#share-" + strconv.FormatInt(s.Share.ID, 10)
+	}
+
+	w.redirect(rw, r, back, done)
 }

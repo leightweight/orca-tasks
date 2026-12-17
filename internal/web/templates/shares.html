@@ -11,7 +11,20 @@
     {{range .Data.Shares}}
       <tr id="share-{{.ID}}"{{if .Expired}} class="muted"{{end}}>
         <td class="nowrap"><strong>{{.Name}}</strong><br><span class="text-light small">by {{.Creator}}</span></td>
-        <td class="share-link">{{with .Link}}<div class="copy-field"><input readonly value="{{.}}" aria-label="Link"><button type="button" class="small outline" data-copy hidden>Copy</button></div>{{else}}{{if .Expired}}<span class="badge" data-variant="secondary">Expired</span>{{else}}<span class="text-light small">Only its creator and project admins can see it.</span>{{end}}{{end}}</td>
+        <td class="share-link">
+          {{if .Expired}}<span class="badge" data-variant="secondary">Expired</span>
+          {{else if not .CanManage}}<span class="text-light small">Only its creator and project admins can see it.</span>
+          {{else}}
+          {{range .Links}}
+          <div class="share-host">
+            {{if $.Data.Hosts}}<span class="text-light small">{{.Host}}{{if .LastUsed}} · opened {{ago .LastUsed}}{{end}}</span>{{end}}
+            {{with .URL}}<div class="copy-field"><input readonly value="{{.}}" aria-label="Link on {{$.Data.Key}}"><button type="button" class="small outline" data-copy hidden>Copy</button></div>{{else}}<span class="text-light small">{{.Problem}}</span>{{end}}
+          </div>
+          {{else}}
+          <span class="text-light small">No server serves links for this project yet.{{with $.Data.HostURL}} Host it on <code>{{.}}</code> from the project's settings, so guests can open one.{{end}}</span>
+          {{end}}
+          {{end}}
+        </td>
         <td class="nowrap" data-label="Created">{{ago .Created}}</td>
         <td class="nowrap" data-label="Last opened">{{if .LastUsed}}{{ago .LastUsed}}{{else}}Never{{end}}</td>
         <td class="nowrap" data-label="Expires">{{if .Expires}}{{ago .Expires}}{{else}}Never{{end}}</td>

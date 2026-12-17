@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -485,6 +487,10 @@ func TestAPublicServersUserJoinsALocalServersProject(t *testing.T) {
 	accept := find(t, regexpFor(`action="(/invitations/\d+/accept)"`), aliceA.get("/projects").body)
 	aliceA.expectRedirect(aliceA.post(accept, nil), "/projects/OPS/tasks")
 
+	if page := aliceA.get("/projects").body; !strings.Contains(page, ">dans-laptop</span>") {
+		t.Errorf("the projects page doesn't name the laptop as the home: %.3000s", page)
+	}
+
 	page := aliceA.get("/browse/OPS-1").body
 	if !strings.Contains(page, "Write the runbook") || !strings.Contains(page, "alice@dans-laptop") {
 		t.Fatalf("the public server's copy doesn't have OPS-1 by the laptop's user: %.3000s", page)
@@ -570,4 +576,121 @@ func TestALocalServerHostsAProjectOnItsPublicServer(t *testing.T) {
 		_, err := a.store.GetProjectByHomeURL(testutil.Context(t), &homeURL)
 		return errors.Is(err, pgx.ErrNoRows)
 	})
+}
+
+func TestShareLinksWorkOnEveryCopy(t *testing.T) {
+	t.Parallel()
+
+	a, b, aliceA, aliceB := sharedProject(t)
+
+	// A share made on the home reaches the replica.
+	createShare(t, aliceA, "Priya", "30")
+	a.app.Federation.Deliver(testutil.Context(t))
+
+	if page := aliceB.get("/browse/OPS-1/shares").body; !strings.Contains(page, "Priya") {
+		t.Errorf("the replica doesn't list the home's share: %.3000s", page)
+	}
+
+	// A share made on the replica goes to the home, and the replica serves
+	// its own link for it.
+	link := createShare(t, aliceB, "Tyler", "30")
+	shareID := shareLinkPattern.FindStringSubmatch(`"` + link + `"`)[2]
+
+	if page := aliceA.get("/browse/OPS-1/shares").body; !strings.Contains(page, "Tyler") {
+		t.Errorf("the home doesn't have the replica's share: %.3000s", page)
+	}
+
+	// The replica's Share page has both servers' links, and the home's works
+	// too.
+	page := aliceB.get("/browse/OPS-1/shares").body
+
+	links := regexpFor(`value="(https?://[^"]+/s/\d+/[A-Za-z0-9_-]{43})"`).FindAllStringSubmatch(page, -1)
+	if len(links) != 2 || !strings.Contains(page, a.host()) || !strings.Contains(page, b.host()) {
+		t.Fatalf("the replica's Share page doesn't list both servers' links: %.4000s", page)
+	}
+
+	for _, m := range links {
+		if !strings.HasPrefix(m[1], a.url) {
+			continue
+		}
+
+		guest := a.browser()
+		if r := guest.get(strings.TrimPrefix(m[1], a.url)); r.status != http.StatusOK {
+			t.Errorf("the home's link for the replica's share: status %d", r.status)
+		}
+	}
+
+	// The guest comments on the replica, and the comment reaches the home.
+	tyler := b.browser()
+	tyler.get(link)
+	tyler.expectRedirect(tyler.post("/shared/"+shareID+"/comments", url.Values{"body": {"Looks right to me."}}), "/shared/"+shareID+"#comment-")
+
+	for name, page := range map[string]string{"home": aliceA.get("/browse/OPS-1").body, "replica": aliceB.get("/browse/OPS-1").body} {
+		if !strings.Contains(page, "Looks right to me.") || !strings.Contains(page, "Tyler (Guest)") {
+			t.Errorf("the %s doesn't show the guest's comment: %.3000s", name, page)
+		}
+	}
+
+	// Revoking it on the home locks the guest out of the replica too.
+	id, err := strconv.ParseInt(shareID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	copied, err := b.store.GetShareByID(testutil.Context(t), id)
+	if err != nil || copied.ObjectUrl == nil {
+		t.Fatalf("the replica's share is %+v, %v", copied, err)
+	}
+
+	homeID := (*copied.ObjectUrl)[strings.LastIndex(*copied.ObjectUrl, "/")+1:]
+	aliceA.expectRedirect(aliceA.post("/browse/OPS-1/shares/"+homeID+"/revoke", nil), "/browse/OPS-1/shares")
+	a.app.Federation.Deliver(testutil.Context(t))
+
+	if r := tyler.get("/shared/" + shareID); r.status != http.StatusNotFound {
+		t.Errorf("the guest's page on the replica after revoking: status %d, want 404", r.status)
+	}
+}
+
+func TestAHostedProjectsShareLinksAreOnThePublicServer(t *testing.T) {
+	t.Parallel()
+
+	a := newSite(t)
+	laptop := newSiteWith(t, func(cfg *server.Config) { cfg.Socket = "/nonexistent/agent.sock" })
+	aliceA, _ := signUp(t, a)
+	alice, _ := signUp(t, laptop)
+
+	aliceA.expectRedirect(aliceA.post("/admin/federation/enable", nil), "/admin/federation")
+	connectLocal(t, a, laptop, aliceA, alice)
+
+	alice.expectRedirect(alice.post("/projects", url.Values{"key": {"OPS"}, "name": {"Operations"}}), "/projects/OPS/tasks")
+	createIssue(t, laptop, "Write the runbook", "To Do", nil)
+
+	// A connected laptop offers sharing, but before hosting, nothing serves
+	// its links.
+	if page := alice.get("/browse/OPS-1").body; !strings.Contains(page, `href="/browse/OPS-1/shares"`) {
+		t.Errorf("the laptop's task page has no Share button: %.3000s", page)
+	}
+
+	alice.expectRedirect(alice.post("/browse/OPS-1/shares", url.Values{"name": {"Tyler"}, "expires": {"30"}}), "/browse/OPS-1/shares#share-")
+
+	if page := alice.get("/browse/OPS-1/shares").body; !strings.Contains(page, "No server serves links") {
+		t.Errorf("the laptop's Share page doesn't say nothing serves its links: %.3000s", page)
+	}
+
+	alice.expectRedirect(alice.post("/projects/OPS/hosting/start", nil), "/projects/OPS/settings")
+
+	page := alice.get("/browse/OPS-1/shares").body
+	link := find(t, regexpFor(`value="(`+regexp.QuoteMeta(a.url)+`/s/\d+/[A-Za-z0-9_-]{43})"`), page)
+	path := strings.TrimPrefix(link, a.url)
+	shareID := shareLinkPattern.FindStringSubmatch(`"` + path + `"`)[2]
+
+	// The guest opens the public server's link and comments, and the comment
+	// reaches the laptop.
+	tyler := a.browser()
+	tyler.get(path)
+	tyler.expectRedirect(tyler.post("/shared/"+shareID+"/comments", url.Values{"body": {"Step 3 is unclear."}}), "/shared/"+shareID+"#comment-")
+
+	if page := alice.get("/browse/OPS-1").body; !strings.Contains(page, "Step 3 is unclear.") || !strings.Contains(page, "Tyler (Guest)") {
+		t.Errorf("the laptop doesn't have the guest's comment: %.3000s", page)
+	}
 }

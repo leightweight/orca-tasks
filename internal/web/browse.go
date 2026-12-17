@@ -51,7 +51,8 @@ type issuePage struct {
 	Attachments []attachmentLink
 	Comments    []commentView
 
-	// Sharing shows the Share button, except in local mode.
+	// Sharing shows the Share button, except on a local server that isn't
+	// connected to a public one, which could serve its links.
 	Sharing bool
 }
 
@@ -175,7 +176,7 @@ func (w *Web) browse(rw http.ResponseWriter, r *http.Request) {
 		Created:     i.CreatedAt,
 		Updated:     i.UpdatedAt,
 		Description: markdown(i.Description),
-		Sharing:     w.ShareLinks != nil,
+		Sharing:     w.ShareLinks != nil || w.Federation.IsLocalServer(),
 	}
 
 	if p := w.Catalog.PriorityByID(i.PriorityID); p != nil {

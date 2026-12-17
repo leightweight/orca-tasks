@@ -250,6 +250,7 @@ type Share struct {
 	ExpiresAt  *time.Time
 	RevokedAt  *time.Time
 	LastUsedAt *time.Time
+	ObjectUrl  *string
 }
 
 type Status struct {

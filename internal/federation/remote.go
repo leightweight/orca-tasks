@@ -23,6 +23,17 @@ var _ store.Remote = (*Federation)(nil)
 // doesn't answer makes ErrHomeUnreachable; one that refuses the change makes
 // a store error the caller can show.
 func (f *Federation) send(ctx context.Context, project db.Project, actor int64, kind string, object any) (Answer, error) {
+	principal, err := f.membershipPrincipal(ctx, actor)
+	if err != nil {
+		return Answer{}, err
+	}
+
+	return f.sendAs(ctx, project, f.UserActor(principal.Username), kind, object)
+}
+
+// sendAs is send for an actor URL, such as this server's own actor sending a
+// guest's comment.
+func (f *Federation) sendAs(ctx context.Context, project db.Project, actor, kind string, object any) (Answer, error) {
 	if project.HomeUrl == nil || project.HomePeerID == nil {
 		return Answer{}, store.ErrReplica
 	}
@@ -36,11 +47,6 @@ func (f *Federation) send(ctx context.Context, project db.Project, actor int64, 
 		return Answer{}, store.ErrHomeUnreachable
 	}
 
-	principal, err := f.membershipPrincipal(ctx, actor)
-	if err != nil {
-		return Answer{}, err
-	}
-
 	payload, err := json.Marshal(object)
 	if err != nil {
 		return Answer{}, err
@@ -50,7 +56,7 @@ func (f *Federation) send(ctx context.Context, project db.Project, actor int64, 
 		Context: activityStreams,
 		ID:      f.newID(),
 		Type:    kind,
-		Actor:   f.UserActor(principal.Username),
+		Actor:   actor,
 		Target:  *project.HomeUrl,
 		Since:   project.LogSeq,
 		Object:  payload,

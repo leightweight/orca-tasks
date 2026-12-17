@@ -26,7 +26,7 @@
   <form method="post" action="/projects/{{$.Data.Membership.Key}}/hosting/stop" class="inline"><button class="outline" data-variant="danger">Stop hosting</button></form>
   {{else}}
   <p>This server runs in local mode, so nobody else can reach it while this computer is off. <code>{{.}}</code> can keep a copy of the project, so it can serve share links, and its members there can read the project in the meantime. Its site administrators would see the project's counts, not its contents.</p>
-  <form method="post" action="/projects/{{$.Data.Membership.Key}}/hosting/start" class="inline"><button>Host on {{.}}</button></form>
+  <form method="post" action="/projects/{{$.Data.Membership.Key}}/hosting/start" class="inline"><button>Host on {{$.Data.HostName}}</button></form>
   {{end}}
 </section>
 {{end}}

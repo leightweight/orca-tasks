@@ -74,16 +74,20 @@ WHERE   id = @id
         );
 
 -- name: InsertGuestComment :one
+-- A guest's comment. One a guest made on a replica has the replica's URL
+-- for it.
 INSERT INTO comments
     (project_id
     ,issue_id
     ,share_id
-    ,body)
+    ,body
+    ,object_url)
 VALUES
     (@project_id
     ,@issue_id
     ,@share_id::BIGINT
-    ,@body)
+    ,@body
+    ,sqlc.narg(object_url))
 RETURNING
     *;
 
@@ -91,4 +95,9 @@ RETURNING
 -- An attachment by ID, for checking whether a guest's share covers it.
 SELECT  *
 FROM    attachments
+WHERE   id = @id;
+
+-- name: GetShareByID :one
+SELECT  *
+FROM    shares
 WHERE   id = @id;

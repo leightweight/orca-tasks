@@ -269,6 +269,13 @@ func (w *Web) guestComment(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	comment, err := w.Store.AddGuestComment(r.Context(), row.Share, row.Issue, body)
+	if store.IsFederationError(err) {
+		w.showGuestTask(rw, r, row, http.StatusServiceUnavailable,
+			"Your comment wasn't saved, because the server this task lives on can't be reached right now. Try again later.", body)
+
+		return
+	}
+
 	if err != nil {
 		w.guestError(rw, r, err)
 		return

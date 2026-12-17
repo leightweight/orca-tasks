@@ -2,7 +2,7 @@
 
 Status: partly built.
 [Federation in design.md](design.md#federation) describes the parts that are, and stays the source of truth for them.
-Built so far are peers, invitations, replicas, changes from replicas, conflicts, attachments, local servers connecting to a public server, and hosting their projects there.
+Built so far are peers, invitations, replicas, changes from replicas, conflicts, attachments, local servers connecting to a public server, hosting their projects there, and share links on every copy.
 The rest, starting with [pending changes](#what-a-replica-shows) and [hosted projects](#hosting-projects-for-a-local-server), is still a proposal.
 
 ## Goals

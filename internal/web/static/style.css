@@ -463,6 +463,11 @@ table form.inline :is(input, select) {
   min-height: 18rem;
 }
 
+/* Each server's link for a share, with the server's name above it. */
+.share-host + .share-host {
+  margin-top: var(--space-2);
+}
+
 /* A host token is one long word, so it wraps anywhere. */
 textarea.token {
   width: 100%;

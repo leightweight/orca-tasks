@@ -27,6 +27,7 @@ const (
 	EventMemberJoined      = "member.joined"
 	EventMemberLeft        = "member.left"
 	EventProjectRenamed    = "project.renamed"
+	EventShareSaved        = "share.saved"
 )
 
 // Event is one logged change. People are memberships, which are stable for
@@ -50,6 +51,7 @@ type Event struct {
 	Comment    *CommentState    `json:"comment,omitempty"`
 	Attachment *AttachmentState `json:"attachment,omitempty"`
 	Member     *MemberState     `json:"member,omitempty"`
+	Share      *ShareState      `json:"share,omitempty"`
 	Name       string           `json:"name,omitempty"`
 }
 
@@ -84,6 +86,7 @@ type CommentState struct {
 	ObjectURL *string   `json:"objectUrl,omitempty"`
 	Author    *int64    `json:"author,omitempty"`
 	Guest     string    `json:"guest,omitempty"`
+	Share     *int64    `json:"share,omitempty"`
 	Body      string    `json:"body"`
 	Created   time.Time `json:"created"`
 }
@@ -98,6 +101,17 @@ type AttachmentState struct {
 	Size      int64     `json:"size"`
 	SHA256    []byte    `json:"sha256"`
 	Created   time.Time `json:"created"`
+}
+
+// ShareState is a share link as it is now: made, replaced, or revoked.
+type ShareState struct {
+	ID         int64      `json:"id"`
+	Creator    int64      `json:"creator"`
+	Name       string     `json:"name"`
+	Generation int32      `json:"generation"`
+	Created    time.Time  `json:"created"`
+	Expires    *time.Time `json:"expires,omitempty"`
+	Revoked    *time.Time `json:"revoked,omitempty"`
 }
 
 // MemberState is a membership and its role.
@@ -178,6 +192,9 @@ type Remote interface {
 	AddAttachment(ctx context.Context, project db.Project, actor int64, issue db.Issue, a db.InsertAttachmentParams,
 		content func() (io.ReadCloser, error)) (db.Attachment, error)
 	RemoveAttachment(ctx context.Context, project db.Project, actor int64, a db.Attachment) error
+	CreateShare(ctx context.Context, project db.Project, issue db.Issue, p db.InsertShareParams) (db.Share, error)
+	ChangeShare(ctx context.Context, project db.Project, actor int64, share db.Share, change ShareChange) error
+	AddGuestComment(ctx context.Context, project db.Project, share db.Share, issue db.Issue, body string) (db.Comment, error)
 }
 
 // ErrReplica is a change that only the project's home can make, such as
