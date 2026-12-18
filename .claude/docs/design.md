@@ -235,7 +235,6 @@ Deleting the issue or its project deletes its shares.
 
 A link is `{base}/s/{id}/{token}`, where the ID is the share's random public ID, 16 hexadecimal characters, and the token is an HMAC-SHA256 of the share's row ID and generation.
 The public ID only names the share and isn't secret; it keeps the server's count of shares out of its links.
-Links made before shares had public IDs used the row ID, and still work.
 The HMAC key comes from `ORCA_TASKS_SECRET_KEY` through HKDF, so share links and TOTP encryption use separate keys.
 The database stores no token, which lets the dialog show a share's link again at any time without storing a secret.
 Replacing a link increments the generation, so the old link stops working and the share keeps its name and comments.

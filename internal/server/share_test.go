@@ -365,7 +365,7 @@ func lastUsed(t *testing.T, s *site, shareID string) *time.Time {
 }
 
 // A link names its share by a random ID, not the share's row ID, which
-// counts every share the server made. Links made with the row ID still work.
+// counts every share the server made.
 func TestShareLinksUseRandomIDs(t *testing.T) {
 	t.Parallel()
 
@@ -378,15 +378,18 @@ func TestShareLinksUseRandomIDs(t *testing.T) {
 		t.Errorf("the link names the share by its row ID: %s", link)
 	}
 
-	// The same token under the row ID, as links made before had it.
-	old := strings.Replace(link, "/s/"+publicID+"/", "/s/"+row+"/", 1)
-
 	tyler := s.browser()
-	if r := tyler.get(old); r.status != http.StatusOK || !strings.Contains(r.body, "url=/shared/"+publicID) {
-		t.Errorf("a link made with the row ID: status %d: %.1500s", r.status, r.body)
+	if r := tyler.get(link); r.status != http.StatusOK || !strings.Contains(r.body, "url=/shared/"+publicID) {
+		t.Errorf("the link: status %d: %.1500s", r.status, r.body)
 	}
 
 	if r := tyler.get("/shared/" + publicID); r.status != http.StatusOK {
 		t.Errorf("the guest page by the random ID: status %d", r.status)
+	}
+
+	// The row ID doesn't name a share in a link.
+	byRow := strings.Replace(link, "/s/"+publicID+"/", "/s/"+row+"/", 1)
+	if r := s.browser().get(byRow); r.status != http.StatusNotFound {
+		t.Errorf("a link with the row ID: status %d, want 404", r.status)
 	}
 }

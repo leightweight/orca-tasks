@@ -64,14 +64,9 @@ func (w *Web) validShare(ctx context.Context, id int64, token string) (db.GetSha
 	return row, ok, nil
 }
 
-// shareFromPath is the share a guest URL names: by its random public ID, or
-// by its row ID in a link made before shares had one.
-func (w *Web) shareFromPath(ctx context.Context, idText string) (int64, bool, error) {
-	if id, err := strconv.ParseInt(idText, 10, 64); err == nil {
-		return id, true, nil
-	}
-
-	id, err := w.Store.ShareIDByPublicID(ctx, idText)
+// shareFromPath is the share a guest URL names by its random public ID.
+func (w *Web) shareFromPath(ctx context.Context, publicID string) (int64, bool, error) {
+	id, err := w.Store.ShareIDByPublicID(ctx, publicID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
