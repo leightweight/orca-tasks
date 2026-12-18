@@ -535,6 +535,13 @@ func (f *Federation) serveTunnel(ctx context.Context, handler http.Handler) erro
 	f.hostUp.Store(true)
 	defer f.hostUp.Store(false)
 
+	// Every home answers again, so the changes that waited for one go now.
+	if err := f.Store.ReadyAllQueuedChanges(ctx); err != nil {
+		f.Log.Warn("readying waiting changes", "error", err)
+	} else {
+		f.Wake()
+	}
+
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 

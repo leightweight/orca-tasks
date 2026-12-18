@@ -2198,6 +2198,20 @@ func (q *Queries) QueuedChanges(ctx context.Context, arg QueuedChangesParams) ([
 	return items, nil
 }
 
+const readyAllQueuedChanges = `-- name: ReadyAllQueuedChanges :exec
+UPDATE  pending_changes
+SET     next_attempt_at = NOW()
+WHERE   state = 'pending'
+        AND next_attempt_at > NOW()
+`
+
+// A local server reaches every home through its public server, so when that
+// connection opens again, all its waiting changes go straight away.
+func (q *Queries) ReadyAllQueuedChanges(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, readyAllQueuedChanges)
+	return err
+}
+
 const readyQueuedChanges = `-- name: ReadyQueuedChanges :exec
 UPDATE  pending_changes
 SET     next_attempt_at = NOW()

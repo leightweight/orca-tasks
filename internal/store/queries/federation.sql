@@ -952,6 +952,14 @@ WHERE   state = 'pending'
                 WHERE   home_peer_id = @home_peer_id
             );
 
+-- name: ReadyAllQueuedChanges :exec
+-- A local server reaches every home through its public server, so when that
+-- connection opens again, all its waiting changes go straight away.
+UPDATE  pending_changes
+SET     next_attempt_at = NOW()
+WHERE   state = 'pending'
+        AND next_attempt_at > NOW();
+
 -- name: ForkReplica :exec
 -- Makes a replica a project of this server's own, numbering new issues after
 -- the ones it has.

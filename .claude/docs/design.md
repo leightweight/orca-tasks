@@ -404,7 +404,7 @@ The replica doesn't apply it to its copy.
 The issue's page lists it under "Changes for" the home, as waiting, and the guest page lists a guest's own.
 A new issue has no number, and so no key, until the home gives it one, so it waits in a list at the top of the project's task list instead.
 The delivery loop sends a project's waiting changes in the order they were made, stopping at the first one the home still can't take, and tries again after 30 seconds, doubling up to 15 minutes.
-They go at once when the home is evidently back: a local server reconnects, or the home sends the replica changes.
+They go at once when the home is evidently back: a local server that is the home reconnects, the home sends the replica changes, or a local server that is the replica reconnects to its public server, through which it reaches every home.
 The home applies each like any change and answers with the entries the replica is missing, and the replica applies them.
 A home that already applied a change, because the replica never heard its answer, finds it in its log by the activity ID and doesn't apply it twice.
 A change the home refuses, such as an edit to text someone changed meanwhile, or one that waited a week, stays listed as not delivered with why, until its author clears it.

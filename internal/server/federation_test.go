@@ -745,6 +745,61 @@ func (downTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
 }
 
+// switchTransport fails every request while down is set, and can change
+// while another goroutine, such as a local server's connection, uses it.
+type switchTransport struct {
+	down atomic.Bool
+	next http.RoundTripper
+}
+
+func (s *switchTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if s.down.Load() {
+		return downTransport{}.RoundTrip(r)
+	}
+
+	return s.next.RoundTrip(r)
+}
+
+func TestALocalServerSendsWaitingChangesWhenItReconnects(t *testing.T) {
+	t.Parallel()
+
+	a := newSite(t)
+	laptop := newSiteWith(t, func(cfg *server.Config) { cfg.Socket = "/nonexistent/agent.sock" })
+	aliceA, _ := signUp(t, a)
+	alice, _ := signUp(t, laptop)
+
+	next := laptop.app.Federation.Client.Transport
+	if next == nil {
+		next = http.DefaultTransport
+	}
+
+	transport := &switchTransport{next: next}
+	laptop.app.Federation.Client.Transport = transport
+
+	aliceA.expectRedirect(aliceA.post("/admin/federation/enable", nil), "/admin/federation")
+	connectLocal(t, a, laptop, aliceA, alice)
+
+	aliceA.expectRedirect(aliceA.post("/projects", url.Values{"key": {"OPS"}, "name": {"Operations"}}), "/projects/OPS/tasks")
+	createIssue(t, a, "Rotate the keys", "To Do", nil)
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/members", url.Values{"username": {"alice@dans-laptop"}}), "/projects/OPS/members")
+
+	accept := find(t, regexpFor(`action="(/invitations/\d+/accept)"`), alice.get("/projects").body)
+	alice.expectRedirect(alice.post(accept, nil), "/projects/OPS/tasks")
+
+	// The public server goes down, and the laptop's comment waits.
+	transport.down.Store(true)
+	alice.expectRedirect(alice.post("/browse/OPS-1/comments", url.Values{"body": {"Written on the train."}}), "/browse/OPS-1#waiting")
+
+	// When the connection opens again, the comment goes without waiting for
+	// its next try.
+	transport.down.Store(false)
+	laptop.app.Federation.Reconnect()
+
+	eventually(t, "the waiting comment to reach the public server", func() bool {
+		return strings.Contains(aliceA.get("/browse/OPS-1").body, "Written on the train.")
+	})
+}
+
 func TestChangesWaitWhileTheHomeIsUnreachable(t *testing.T) {
 	t.Parallel()
 
