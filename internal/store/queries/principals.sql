@@ -287,12 +287,19 @@ LIMIT   1;
 -- name: MemberCandidates :many
 -- Users to suggest adding to a project, who aren't already in it. A site
 -- administrator sees every user, and anyone else sees the people they share
--- another project with, including people on other servers.
+-- another project with, including people on other servers. People on a
+-- server this one no longer trusts can't be invited, so they aren't suggested.
 SELECT   p.username
         ,p.display_name
 FROM    principals  p
 WHERE   p.kind = 'user'
         AND p.disabled_at IS NULL
+        AND NOT EXISTS (
+                SELECT  1
+                FROM    peers   removed
+                WHERE   removed.id = p.peer_id
+                        AND removed.removed_at IS NOT NULL
+            )
         AND NOT EXISTS (
                 SELECT  1
                 FROM    memberships m

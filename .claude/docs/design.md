@@ -625,7 +625,7 @@ Revoking a key, removing or leaving a member, deleting a task, disabling an agen
 | `/account/agents` | Users | List, rename, disable, and enable agents. `/account/agents/new` creates one. |
 | `/projects` | Users | List the user's projects. `/projects/new` creates one. |
 | `/projects/{key}/tasks` | Project members | List the project's tasks, filtered and sorted, or with `view=board` show them in a column per status. `/projects/{key}` leads here, and `/projects/{key}/tasks/new` creates a task. |
-| `/projects/{key}/members` | Project members | List members, and let administrators remove them and change roles. `/projects/{key}/members/new` adds one, suggesting people the administrator shares another project with, including people on other servers. |
+| `/projects/{key}/members` | Project members | List members, and let administrators remove them and change roles. `/projects/{key}/members/new` adds one, suggesting people the administrator shares another project with, including people on other servers, but not people on a server this one no longer trusts. |
 | `/projects/{key}/settings` | Project members | Change the key the user sees the project under, and let administrators rename and delete it. |
 | `/admin/users` | Site administrators | List users with their counts. `/admin/users/new` creates one. |
 | `/admin/users/{id}` | Site administrators | Show one user's projects and counts, disable or enable them, grant administration, and generate a reset link. |

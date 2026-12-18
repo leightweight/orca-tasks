@@ -1975,4 +1975,26 @@ func TestTheAddMemberPageSuggestsPeopleOnConnectedServers(t *testing.T) {
 	if page := aliceA.get("/projects/OPS/members/new").body; strings.Contains(page, `value="alice@`+b.host()+`"`) {
 		t.Errorf("a suggests a member of the project: %.3000s", mainOf(page))
 	}
+
+	// In another project, a suggests the people it shares OPS with, and a
+	// site administrator sees everyone, until a stops trusting b.
+	aliceA.expectRedirect(aliceA.post("/projects", url.Values{"key": {"WEB"}, "name": {"Website"}}), "/projects/WEB/tasks")
+
+	admin := find(t, regexpFor(`href="(/admin/projects/\d+)">WEB<`), aliceA.get("/admin/projects").body)
+	pages := []string{"/projects/WEB/members/new", admin + "/members/new"}
+
+	for _, path := range pages {
+		if page := aliceA.get(path).body; !strings.Contains(page, `value="alice@`+b.host()+`"`) {
+			t.Errorf("%s doesn't suggest someone a shares a project with: %.3000s", path, mainOf(page))
+		}
+	}
+
+	removeLink := regexpFor(`href="(/admin/federation/peers/\d+/remove)"`)
+	aliceA.expectRedirect(aliceA.post(find(t, removeLink, aliceA.get("/admin/federation").body), nil), "/admin/federation")
+
+	for _, path := range pages {
+		if page := aliceA.get(path).body; strings.Contains(page, `value="alice@`+b.host()+`"`) {
+			t.Errorf("%s suggests someone on a server a no longer trusts: %.3000s", path, mainOf(page))
+		}
+	}
 }
