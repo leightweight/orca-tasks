@@ -310,6 +310,7 @@ The second server approves the first in turn, so the two can't end up approved o
 A server already approved with the same key stays approved, and one approved with another key has to be removed first.
 A server can't use its own token.
 Removing a server keeps its row, so its users' past work keeps their names, and stops every request from it.
+Removing a local server also closes its connection, so no request reaches it through this server, and its Federation page shows the public server as not connected.
 Connecting again takes a new token, and the server then follows again the projects it still has active members in, getting their log from the start and skipping what it already has.
 
 Each server makes its key pair the first time it starts, and keeps the private key encrypted with the secret key, like TOTP secrets.

@@ -198,6 +198,18 @@ func (ts *tunnels) remove(name string, t *tunnel) {
 	}
 }
 
+// drop closes a local server's connection, if it has one.
+func (ts *tunnels) drop(name, reason string) {
+	ts.mu.Lock()
+	t := ts.byName[name]
+	delete(ts.byName, name)
+	ts.mu.Unlock()
+
+	if t != nil {
+		_ = t.conn.Close(websocket.StatusPolicyViolation, reason)
+	}
+}
+
 func (ts *tunnels) closeAll() {
 	ts.mu.Lock()
 	all := ts.byName
@@ -212,6 +224,14 @@ func (ts *tunnels) closeAll() {
 // Connected is whether the local server with that name has its connection
 // open.
 func (f *Federation) Connected(name string) bool { return f.tunnels.get(name) != nil }
+
+// Removed closes the connection of a local server this server no longer
+// trusts, so nothing more reaches it through this server.
+func (f *Federation) Removed(peer db.Peer) {
+	if peer.Kind == "local" {
+		f.tunnels.drop(peer.Host, "this server no longer trusts this one")
+	}
+}
 
 // tunnel is one local server's connection, on the public server.
 type tunnel struct {

@@ -229,6 +229,8 @@ func (w *Web) removePeer(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	w.Federation.Removed(peer)
+
 	w.redirect(rw, r, "/admin/federation", "Stopped trusting "+peer.Host+".")
 }
 

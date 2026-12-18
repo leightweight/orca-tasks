@@ -533,12 +533,17 @@ func TestALocalServerCanDisconnectAndConnectAgain(t *testing.T) {
 	aliceA.expectRedirect(aliceA.post("/admin/federation/enable", nil), "/admin/federation")
 	connectLocal(t, a, laptop, aliceA, alice)
 
-	// Each side removes the other. On the laptop, that disconnects it.
+	// Each side removes the other. On the public server, that closes the
+	// laptop's connection, and on the laptop, it disconnects.
 	removeLink := regexpFor(`href="(/admin/federation/peers/\d+/remove)"`)
 
-	for _, b := range []*browser{aliceA, alice} {
-		b.expectRedirect(b.post(find(t, removeLink, b.get("/admin/federation").body), nil), "/admin/federation")
-	}
+	aliceA.expectRedirect(aliceA.post(find(t, removeLink, aliceA.get("/admin/federation").body), nil), "/admin/federation")
+
+	eventually(t, "the laptop's connection to close", func() bool {
+		return !a.app.Federation.Connected("dans-laptop") && !laptop.app.Federation.HostConnected()
+	})
+
+	alice.expectRedirect(alice.post(find(t, removeLink, alice.get("/admin/federation").body), nil), "/admin/federation")
 
 	page := alice.get("/admin/federation").body
 	if !strings.Contains(page, `action="/admin/federation/connect"`) || strings.Contains(page, "<code>dans-laptop</code>") {
