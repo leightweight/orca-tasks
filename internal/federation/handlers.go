@@ -62,6 +62,7 @@ func (f *Federation) Register(mux *http.ServeMux) {
 	signed("GET /federation/projects/{id}/snapshot", f.snapshot)
 	signed("GET /federation/projects/{id}/log", f.log)
 	signed("GET /federation/shares/link", f.serveShareLink)
+	signed("GET /federation/directory", f.directory)
 
 	// Another server redeems a federation token, and a local server then
 	// keeps a connection open.

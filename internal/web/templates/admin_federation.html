@@ -36,7 +36,7 @@
     {{if or (not .Data.Local) .Data.HostURL}}
     <section class="card">
       <h2>Connect another server</h2>
-      <p>Make a token and send it to a site administrator of the other server, who pastes it on their Federation page. Or paste a token they made here. Either way, the two servers approve each other, and checking the token's key means each knows it reached the right server.{{if .Data.Local}} Other servers reach this one through <code>{{.Data.HostURL}}</code>.{{end}}</p>
+      <p>Make a token and send it to a site administrator of the other server, who pastes it on their Federation page. Or paste a token they made here. Either way, the two servers approve each other, and checking the token's key means each knows it reached the right server. Connected servers share their user lists, so project administrators on each can find the other's people to invite.{{if .Data.Local}} Other servers reach this one through <code>{{.Data.HostURL}}</code>.{{end}}</p>
       {{if .Data.Local}}
       <form method="post" action="/admin/federation/tokens" class="inline"><button>Make a token</button></form>
       {{else}}

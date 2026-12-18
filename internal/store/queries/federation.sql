@@ -1282,3 +1282,15 @@ WHERE   pc.project_id = @from_project
                     WHERE   os.id = pc.share_id
                 )
         );
+
+-- name: Directory :many
+-- This server's own people, for an approved server suggesting whom to
+-- invite. Agents and disabled users aren't listed.
+SELECT   username
+        ,display_name
+FROM    principals
+WHERE   kind = 'user'
+        AND peer_id IS NULL
+        AND disabled_at IS NULL
+ORDER BY username
+LIMIT   1000;

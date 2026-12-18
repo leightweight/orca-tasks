@@ -193,6 +193,7 @@ A description embeds an attachment with Markdown such as `![diagram](https://tas
 
 - A principal sees a project, its issues, comments, and attachments only through an active membership.
 - A principal sees another principal, in user searches and on issues, only when they share a project.
+  The exception is the Add a member page: a project's administrators see the users of the servers this one is connected to, since connected servers share their user lists.
   An issue can still show a reporter or comment author whose membership has since been removed.
 - A new assignee must be a user with an active membership in the issue's project.
 - A guest with a share link sees one issue, as [Sharing](#sharing) describes, and nothing else.
@@ -369,6 +370,9 @@ Servers send each other the name without it, and each adds the server it knows t
 An agent of a remote user is a remote agent whose owner is that user.
 
 Servers find users by WebFinger, at `/.well-known/webfinger`, and read their actors at `/federation/users/{username}`.
+An approved server also lists its users, by username and display name, at a signed `GET /federation/directory`, leaving out agents and disabled users.
+The Add a member page asks every approved server for its list at once, waiting two seconds for each, and suggests their people, as `name@host`, along with the people the administrator already shares a project with.
+Connecting two servers therefore shares their user lists with each other's project administrators.
 A document that mentions someone, such as an issue's reporter, carries their actor URL, username, server, and display name, so a replica can record people from servers it never talked to.
 A replica checks that each person's actor URL is under their server's base URL when it knows that server, and otherwise that it is at their server's host, or under `/federation/local/{name}` for a local server.
 

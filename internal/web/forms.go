@@ -107,6 +107,32 @@ func (w *Web) renderMemberForm(rw http.ResponseWriter, r *http.Request, problem 
 
 	page.Candidates = candidates
 
+	// People on the servers this one is connected to, other than the
+	// project's members and anyone already suggested.
+	if remote := w.Federation.Directory(ctx); len(remote) > 0 {
+		members, err := w.Store.ListMembers(ctx, page.Project.ID)
+		if err != nil {
+			w.serverError(rw, r, err)
+			return
+		}
+
+		known := map[string]bool{}
+
+		for _, m := range members {
+			known[m.Principal.Username] = true
+		}
+
+		for _, c := range candidates {
+			known[c.Username] = true
+		}
+
+		for _, person := range remote {
+			if !known[person.Username] {
+				page.Candidates = append(page.Candidates, db.MemberCandidatesRow{Username: person.Username, DisplayName: person.Name})
+			}
+		}
+	}
+
 	if problem != "" {
 		w.fail(rw, r, "member_new", "Add a member", problem, page)
 		return

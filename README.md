@@ -144,7 +144,8 @@ To connect two servers, a site administrator of one opens the Federation page un
 They paste it on their Federation page.
 The token works once, within a week, and the two servers then approve each other.
 
-People on the other server are invited by name and server, as in `dan@tasks.example.org`, from a project's Add a member page.
+People on the other server are invited by name and server, as in `dan@tasks.example.org`, from a project's Add a member page, which suggests them as you type.
+Connected servers share their user lists for those suggestions, so each server's project administrators can see the other's people.
 They accept on their own server, which downloads the project, and from then on they work on it there.
 Comments and edits made while the home server is unreachable wait and go through when it's back.
 

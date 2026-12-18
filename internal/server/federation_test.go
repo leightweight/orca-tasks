@@ -1801,3 +1801,32 @@ func TestANewShareShowsEveryServersLinkStraightAway(t *testing.T) {
 		t.Errorf("the Share page doesn't have b's link right after making the share: %.4000s", mainOf(page))
 	}
 }
+
+func TestTheAddMemberPageSuggestsPeopleOnConnectedServers(t *testing.T) {
+	t.Parallel()
+
+	a, b := newSite(t), newSite(t)
+	aliceA, _ := signUp(t, a)
+	aliceB, _ := signUp(t, b)
+
+	aliceA.expectRedirect(aliceA.post("/projects", url.Values{"key": {"OPS"}, "name": {"Operations"}}), "/projects/OPS/tasks")
+
+	if page := aliceA.get("/projects/OPS/members/new").body; strings.Contains(page, "alice@"+b.host()) {
+		t.Errorf("a suggests b's people before the servers are connected: %.3000s", mainOf(page))
+	}
+
+	federate(t, map[*site]*browser{a: aliceA, b: aliceB})
+
+	if page := aliceA.get("/projects/OPS/members/new").body; !strings.Contains(page, `<option value="alice@`+b.host()+`">alice (`+b.host()+`)</option>`) {
+		t.Errorf("a doesn't suggest b's people: %.3000s", mainOf(page))
+	}
+
+	// Someone already in the project isn't suggested.
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/members", url.Values{"username": {"alice@" + b.host()}}), "/projects/OPS/members")
+	accept := find(t, regexpFor(`action="(/invitations/\d+/accept)"`), aliceB.get("/projects").body)
+	aliceB.expectRedirect(aliceB.post(accept, nil), "/projects/OPS/tasks")
+
+	if page := aliceA.get("/projects/OPS/members/new").body; strings.Contains(page, `value="alice@`+b.host()+`"`) {
+		t.Errorf("a suggests a member of the project: %.3000s", mainOf(page))
+	}
+}

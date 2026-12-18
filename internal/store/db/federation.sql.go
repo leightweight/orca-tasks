@@ -418,6 +418,44 @@ func (q *Queries) DetachReplica(ctx context.Context, arg DetachReplicaParams) er
 	return err
 }
 
+const directory = `-- name: Directory :many
+SELECT   username
+        ,display_name
+FROM    principals
+WHERE   kind = 'user'
+        AND peer_id IS NULL
+        AND disabled_at IS NULL
+ORDER BY username
+LIMIT   1000
+`
+
+type DirectoryRow struct {
+	Username    string
+	DisplayName string
+}
+
+// This server's own people, for an approved server suggesting whom to
+// invite. Agents and disabled users aren't listed.
+func (q *Queries) Directory(ctx context.Context) ([]DirectoryRow, error) {
+	rows, err := q.db.Query(ctx, directory)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DirectoryRow{}
+	for rows.Next() {
+		var i DirectoryRow
+		if err := rows.Scan(&i.Username, &i.DisplayName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const dismissQueuedChange = `-- name: DismissQueuedChange :execrows
 DELETE
 FROM    pending_changes
