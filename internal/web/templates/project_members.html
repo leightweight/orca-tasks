@@ -31,13 +31,17 @@
         </td>
       </tr>
     {{end}}
+    {{range .Data.Invites}}
+      <tr>
+        <td>{{.Username}} <span class="badge" data-variant="warning">invited</span></td>
+        <td class="text-light">Waiting to accept</td>
+        <td>{{template "role" .Role}}</td>
+        <td class="actions"><form method="post" action="/projects/{{$.Data.Membership.Key}}/invitations/{{.ID}}/revoke"><button class="small outline" data-variant="danger">Withdraw</button></form></td>
+      </tr>
+    {{end}}
     </tbody>
   </table>
   </div>
-  {{if .Data.Invites}}
-  <h3 class="mt-4">Waiting to accept</h3>
-  <ul>{{range .Data.Invites}}<li><code>{{.Username}}</code> as {{.Role}}</li>{{end}}</ul>
-  {{end}}
   {{if and $admin (le .Data.Admins 1)}}<p class="mt-4">A project needs an administrator, so the last one can't leave or become a member. Make someone else an administrator first.</p>{{end}}
 </section>
 {{end}}

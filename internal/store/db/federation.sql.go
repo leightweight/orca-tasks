@@ -376,6 +376,17 @@ func (q *Queries) DeleteFederationToken(ctx context.Context, id int64) error {
 	return err
 }
 
+const deleteInvite = `-- name: DeleteInvite :exec
+DELETE
+FROM    federation_invites
+WHERE   id = $1
+`
+
+func (q *Queries) DeleteInvite(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, deleteInvite, id)
+	return err
+}
+
 const deleteQueuedChange = `-- name: DeleteQueuedChange :exec
 DELETE
 FROM    pending_changes
@@ -513,6 +524,26 @@ WHERE   project_id = $1
 
 func (q *Queries) DropQueuedChanges(ctx context.Context, projectID int64) error {
 	_, err := q.db.Exec(ctx, dropQueuedChanges, projectID)
+	return err
+}
+
+const dropReceivedInvite = `-- name: DropReceivedInvite :exec
+DELETE
+FROM    federation_invites
+WHERE   activity_id = $1
+        AND peer_id = $2
+        AND direction = 'received'
+        AND answered_at IS NULL
+`
+
+type DropReceivedInviteParams struct {
+	ActivityID string
+	PeerID     int64
+}
+
+// An invitation the inviting server withdrew, unless it was answered.
+func (q *Queries) DropReceivedInvite(ctx context.Context, arg DropReceivedInviteParams) error {
+	_, err := q.db.Exec(ctx, dropReceivedInvite, arg.ActivityID, arg.PeerID)
 	return err
 }
 
@@ -2776,6 +2807,44 @@ func (q *Queries) ReplicaUpsertShare(ctx context.Context, arg ReplicaUpsertShare
 		arg.ObjectUrl,
 	)
 	return err
+}
+
+const revokeSentInvite = `-- name: RevokeSentInvite :one
+DELETE
+FROM    federation_invites
+WHERE   id = $1
+        AND project_id = $2
+        AND direction = 'sent'
+        AND answered_at IS NULL
+RETURNING
+    id, direction, activity_id, peer_id, principal_id, project_id, project_url, project_key, project_name, inviter, role, created_at, answered_at
+`
+
+type RevokeSentInviteParams struct {
+	ID        int64
+	ProjectID *int64
+}
+
+// A project's administrator withdrawing an invitation nobody has answered.
+func (q *Queries) RevokeSentInvite(ctx context.Context, arg RevokeSentInviteParams) (FederationInvite, error) {
+	row := q.db.QueryRow(ctx, revokeSentInvite, arg.ID, arg.ProjectID)
+	var i FederationInvite
+	err := row.Scan(
+		&i.ID,
+		&i.Direction,
+		&i.ActivityID,
+		&i.PeerID,
+		&i.PrincipalID,
+		&i.ProjectID,
+		&i.ProjectUrl,
+		&i.ProjectKey,
+		&i.ProjectName,
+		&i.Inviter,
+		&i.Role,
+		&i.CreatedAt,
+		&i.AnsweredAt,
+	)
+	return i, err
 }
 
 const sentInvites = `-- name: SentInvites :many

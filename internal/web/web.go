@@ -205,6 +205,7 @@ func (w *Web) Register(mux *http.ServeMux) error {
 	page("POST /projects/{key}/members", w.signedIn(w.addMember))
 	page("GET /projects/{key}/members/{username}/remove", w.signedIn(w.confirmRemoveMember))
 	page("POST /projects/{key}/members/{username}/{action}", w.signedIn(w.changeMember))
+	page("POST /projects/{key}/invitations/{id}/revoke", w.signedIn(w.revokeInvite))
 	page("POST /projects/{key}/delete", w.signedIn(w.deleteProject))
 
 	page("GET /admin/users", w.admin(w.users))

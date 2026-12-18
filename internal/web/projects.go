@@ -963,3 +963,35 @@ func (w *Web) issueRow(i db.VisibleIssuesRow) issueRow {
 
 	return item
 }
+
+// revokeInvite withdraws an invitation to someone on another server that
+// they haven't answered.
+func (w *Web) revokeInvite(rw http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	row, ok := w.membership(rw, r)
+	if !ok {
+		return
+	}
+
+	page := projectPage{Membership: row.Membership, Project: row.Project}
+
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || w.Federation == nil || !page.Admin() {
+		w.notFound(rw, r)
+		return
+	}
+
+	err = w.Federation.RevokeInvite(ctx, *currentUser(ctx), row.Project.ID, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		w.notFound(rw, r)
+		return
+	}
+
+	if err != nil {
+		w.serverError(rw, r, err)
+		return
+	}
+
+	w.redirect(rw, r, "/projects/"+row.Membership.Key+"/members", "Withdrew the invitation.")
+}

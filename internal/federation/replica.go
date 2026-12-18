@@ -57,6 +57,24 @@ func (f *Federation) receiveInvite(ctx context.Context, peer db.Peer, a Activity
 	return http.StatusAccepted, nil, nil
 }
 
+// receiveUndo is a home withdrawing an invitation it sent. One its invitee
+// already answered stays.
+func (f *Federation) receiveUndo(ctx context.Context, peer db.Peer, a Activity) (int, any, error) {
+	var inviteID string
+	if err := json.Unmarshal(a.Object, &inviteID); err != nil {
+		return 0, nil, badRequest("an Undo names the invitation it withdraws")
+	}
+
+	if err := f.Store.DropReceivedInvite(ctx, db.DropReceivedInviteParams{ActivityID: inviteID, PeerID: peer.ID}); err != nil {
+		return 0, nil, err
+	}
+
+	return http.StatusAccepted, nil, nil
+}
+
+// ErrInviteWithdrawn is accepting an invitation its home withdrew.
+var ErrInviteWithdrawn = errors.New("the project's administrators withdrew the invitation")
+
 // ReceivedInvites lists a user's unanswered invitations from other servers.
 func (f *Federation) ReceivedInvites(ctx context.Context, userID int64) ([]db.FederationInvite, error) {
 	return f.Store.ReceivedInvites(ctx, userID)
@@ -92,6 +110,11 @@ func (f *Federation) AnswerInvite(ctx context.Context, user db.Principal, invite
 	activity := Activity{Context: activityStreams, ID: f.newID(), Type: "Accept", Actor: f.UserActor(user.Username), Target: invite.ProjectUrl, Object: object}
 
 	if err := f.Do(ctx, http.MethodPost, peer.BaseUrl+"/federation/inbox", activity, nil); err != nil {
+		if remote := (*RemoteError)(nil); errors.As(err, &remote) && remote.Status == http.StatusGone {
+			_ = f.Store.DeleteInvite(ctx, invite.ID)
+			return db.Project{}, ErrInviteWithdrawn
+		}
+
 		// The invitation can be answered again once the home is reachable.
 		_ = f.Store.ReopenInvite(ctx, invite.ID)
 		return db.Project{}, fmt.Errorf("telling %s: %w", peer.Host, err)

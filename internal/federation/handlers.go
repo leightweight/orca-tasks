@@ -97,6 +97,8 @@ func (f *Federation) inbox(r *http.Request, peer db.Peer, body []byte) (int, any
 		return f.receiveInvite(ctx, peer, a)
 	case "Accept":
 		return f.acceptInvite(ctx, peer, a)
+	case "Undo":
+		return f.receiveUndo(ctx, peer, a)
 	case "Announce":
 		return f.receiveAnnounce(ctx, peer, a)
 	case "Delete":
@@ -161,6 +163,11 @@ func badRequest(message string) error { return &clientError{http.StatusBadReques
 func forbidden(message string) error { return &clientError{http.StatusForbidden, message} }
 
 var errNotFound = &clientError{http.StatusNotFound, "not found"}
+
+// errWithdrawn is an Accept of an invitation the project's administrators
+// withdrew. It is 410 rather than 404, which a server with federation off
+// answers, so the invited server can tell it to drop the invitation.
+var errWithdrawn = &clientError{http.StatusGone, "that invitation was withdrawn"}
 
 func (f *Federation) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var (

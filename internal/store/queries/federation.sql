@@ -606,6 +606,31 @@ UPDATE  federation_invites
 SET     answered_at = NULL
 WHERE   id = @id;
 
+-- name: RevokeSentInvite :one
+-- A project's administrator withdrawing an invitation nobody has answered.
+DELETE
+FROM    federation_invites
+WHERE   id = @id
+        AND project_id = @project_id
+        AND direction = 'sent'
+        AND answered_at IS NULL
+RETURNING
+    *;
+
+-- name: DropReceivedInvite :exec
+-- An invitation the inviting server withdrew, unless it was answered.
+DELETE
+FROM    federation_invites
+WHERE   activity_id = @activity_id
+        AND peer_id = @peer_id
+        AND direction = 'received'
+        AND answered_at IS NULL;
+
+-- name: DeleteInvite :exec
+DELETE
+FROM    federation_invites
+WHERE   id = @id;
+
 -- name: SentInvites :many
 -- The invitations a project sent that nobody has answered.
 SELECT   i.*

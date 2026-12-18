@@ -198,7 +198,7 @@ func sharedProjectWithSecret(t *testing.T) (a, b *site, aliceA, aliceB *browser,
 	remote := "alice@" + b.host()
 	aliceA.expectRedirect(aliceA.post("/projects/OPS/members", url.Values{"username": {remote}}), "/projects/OPS/members")
 
-	if page := aliceA.get("/projects/OPS/members").body; !strings.Contains(page, "<code>"+remote+"</code>") {
+	if page := aliceA.get("/projects/OPS/members").body; !strings.Contains(page, remote+` <span class="badge" data-variant="warning">invited</span>`) {
 		t.Fatalf("the members page doesn't list the invitation: %.2000s", page)
 	}
 
@@ -1996,5 +1996,59 @@ func TestTheAddMemberPageSuggestsPeopleOnConnectedServers(t *testing.T) {
 		if page := aliceA.get(path).body; strings.Contains(page, `value="alice@`+b.host()+`"`) {
 			t.Errorf("%s suggests someone on a server a no longer trusts: %.3000s", path, mainOf(page))
 		}
+	}
+}
+
+func TestWithdrawingAnInvitation(t *testing.T) {
+	t.Parallel()
+
+	a, b := newSite(t), newSite(t)
+	aliceA, _ := signUp(t, a)
+	aliceB, _ := signUp(t, b)
+
+	federate(t, map[*site]*browser{a: aliceA, b: aliceB})
+	aliceA.expectRedirect(aliceA.post("/projects", url.Values{"key": {"OPS"}, "name": {"Operations"}}), "/projects/OPS/tasks")
+
+	remote := "alice@" + b.host()
+	withdraw := regexpFor(`action="(/projects/OPS/invitations/\d+/revoke)"`)
+	accept := regexpFor(`action="(/invitations/\d+/accept)"`)
+
+	// The home tells the invited server, which stops offering it.
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/members", url.Values{"username": {remote}}), "/projects/OPS/members")
+
+	if page := aliceB.get("/projects").body; !accept.MatchString(page) {
+		t.Fatalf("b doesn't offer the invitation: %.3000s", mainOf(page))
+	}
+
+	aliceA.expectRedirect(aliceA.post(find(t, withdraw, aliceA.get("/projects/OPS/members").body), nil), "/projects/OPS/members")
+
+	if page := aliceA.get("/projects/OPS/members").body; strings.Contains(page, remote) {
+		t.Errorf("a still lists the withdrawn invitation: %.3000s", mainOf(page))
+	}
+
+	if page := aliceB.get("/projects").body; accept.MatchString(page) {
+		t.Errorf("b still offers the withdrawn invitation: %.3000s", mainOf(page))
+	}
+
+	// When b doesn't hear, accepting tells it, and it drops the invitation.
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/members", url.Values{"username": {remote}}), "/projects/OPS/members")
+
+	transport := a.app.Federation.Client.Transport
+	a.app.Federation.Client.Transport = downTransport{}
+	aliceA.expectRedirect(aliceA.post(find(t, withdraw, aliceA.get("/projects/OPS/members").body), nil), "/projects/OPS/members")
+	a.app.Federation.Client.Transport = transport
+
+	r := aliceB.post(find(t, accept, aliceB.get("/projects").body), nil)
+	if r.status != http.StatusSeeOther || r.location != "/projects" {
+		t.Fatalf("accepting a withdrawn invitation: status %d, location %q", r.status, r.location)
+	}
+
+	page := aliceB.get("/projects").body
+	if !strings.Contains(page, "withdrew the invitation") || accept.MatchString(page) {
+		t.Errorf("b doesn't say the invitation was withdrawn, or still offers it: %.3000s", mainOf(page))
+	}
+
+	if page := aliceA.get("/projects/OPS/members").body; strings.Contains(page, remote) {
+		t.Errorf("accepting a withdrawn invitation made b's user a member: %.3000s", mainOf(page))
 	}
 }

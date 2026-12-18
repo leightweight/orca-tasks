@@ -110,6 +110,34 @@ func (f *Federation) Invite(ctx context.Context, project db.Project, inviter db.
 	return invitee, nil
 }
 
+// RevokeInvite withdraws one of a project's invitations nobody has answered,
+// and tells the invited server, so it stops offering it. If that server
+// can't be reached, it learns when the invitation is accepted.
+func (f *Federation) RevokeInvite(ctx context.Context, revoker db.Principal, projectID, inviteID int64) error {
+	invite, err := f.Store.RevokeSentInvite(ctx, db.RevokeSentInviteParams{ID: inviteID, ProjectID: &projectID})
+	if err != nil {
+		return err
+	}
+
+	peer, err := f.Store.GetPeer(ctx, invite.PeerID)
+	if err != nil || peer.RemovedAt != nil {
+		return err
+	}
+
+	object, err := json.Marshal(invite.ActivityID)
+	if err != nil {
+		return err
+	}
+
+	undo := Activity{Context: activityStreams, ID: f.newID(), Type: "Undo", Actor: f.UserActor(revoker.Username), Target: invite.ProjectUrl, Object: object}
+
+	if err := f.Do(ctx, http.MethodPost, peer.BaseUrl+"/federation/inbox", undo, nil); err != nil {
+		f.Log.Warn("telling a server an invitation was withdrawn", "peer", peer.Host, "error", err)
+	}
+
+	return nil
+}
+
 // SentInvites lists a project's invitations nobody has answered.
 func (f *Federation) SentInvites(ctx context.Context, projectID int64) ([]db.SentInvitesRow, error) {
 	return f.Store.SentInvites(ctx, &projectID)
@@ -124,6 +152,10 @@ func (f *Federation) acceptInvite(ctx context.Context, peer db.Peer, a Activity)
 	}
 
 	invite, err := f.Store.GetInviteByActivity(ctx, inviteID)
+	if errors.Is(err, pgx.ErrNoRows) && under(inviteID, f.base()) {
+		return 0, nil, errWithdrawn
+	}
+
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (invite.Direction != "sent" || invite.PeerID != peer.ID)) {
 		return 0, nil, errNotFound
 	}
