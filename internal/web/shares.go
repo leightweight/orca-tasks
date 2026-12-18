@@ -233,6 +233,7 @@ func (w *Web) createShare(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	w.sendShare(r, row.Issue.ProjectID)
 	w.redirect(rw, r, back+"#share-"+strconv.FormatInt(share.ID, 10), "Created a link for "+name+". Copy it and send it to them.")
 }
 
@@ -329,9 +330,23 @@ func (w *Web) changeShare(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	w.sendShare(r, row.Issue.ProjectID)
+
 	if change.Replace {
 		back += "#share-" + strconv.FormatInt(s.Share.ID, 10)
 	}
 
 	w.redirect(rw, r, back, done)
+}
+
+// sendShare sends a project's new or changed share to the other servers
+// that keep the project, before the Share page asks them for their links,
+// so the page shows them rather than saying they don't have it yet.
+func (w *Web) sendShare(r *http.Request, projectID int64) {
+	project, err := w.Store.GetProject(r.Context(), projectID)
+	if err != nil {
+		return
+	}
+
+	w.Federation.SendShare(r.Context(), project)
 }

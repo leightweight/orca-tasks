@@ -1786,3 +1786,18 @@ func TestALostMoveKeepsItsServerUntilSettled(t *testing.T) {
 		t.Errorf("a doesn't follow b after settling: %.3000s", mainOf(page))
 	}
 }
+
+func TestANewShareShowsEveryServersLinkStraightAway(t *testing.T) {
+	t.Parallel()
+
+	_, b, aliceA, _ := sharedProject(t)
+
+	// Delivery doesn't run in tests, so b has the share only if making it
+	// sent it before the Share page asked b for its link.
+	aliceA.expectRedirect(aliceA.post("/browse/OPS-1/shares", url.Values{"name": {"Tyler"}, "expires": {"30"}}), "/browse/OPS-1/shares#share-")
+
+	page := aliceA.get("/browse/OPS-1/shares").body
+	if !regexpFor(`value="` + regexp.QuoteMeta(b.url) + `/s/\d+/[A-Za-z0-9_-]{43}"`).MatchString(page) {
+		t.Errorf("the Share page doesn't have b's link right after making the share: %.4000s", mainOf(page))
+	}
+}

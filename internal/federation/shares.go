@@ -270,6 +270,20 @@ func (f *Federation) AddGuestComment(ctx context.Context, project db.Project, sh
 	return f.Store.GetCommentByObjectURL(ctx, &note.ID)
 }
 
+// SendShare sends a project's changes to the servers that keep it now,
+// briefly, so a share made or replaced on its home reaches them before the
+// Share page asks them for their links.
+func (f *Federation) SendShare(ctx context.Context, project db.Project) {
+	if project.HomePeerID != nil {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, shareLinkTimeout)
+	defer cancel()
+
+	f.deliverProject(ctx, project.ID)
+}
+
 // shareLinkAnswer is a server's link for a share, and when a guest last
 // opened it there.
 type shareLinkAnswer struct {
@@ -327,7 +341,13 @@ func (f *Federation) serveShareLink(r *http.Request, peer db.Peer, _ []byte) (in
 		return 0, nil, errNotFound
 	}
 
+	// A share made a moment ago may not have reached this server yet, which
+	// is a different answer from not serving links at all.
 	share, err := f.localShare(ctx, r.URL.Query().Get("share"))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil, &clientError{http.StatusConflict, "this server doesn't have that share yet"}
+	}
+
 	if err != nil {
 		return 0, nil, err
 	}
@@ -432,9 +452,13 @@ func (f *Federation) RemoteShareLinks(ctx context.Context, project db.Project, s
 			if err := f.Do(ctx, http.MethodGet, peer.BaseUrl+"/federation/shares/link?"+query, nil, &answer); err != nil {
 				link.Problem = "couldn't get its link"
 
-				var remote *RemoteError
-				if errors.As(err, &remote) && remote.Status == http.StatusNotFound {
-					link.Problem = "doesn't serve share links"
+				if remote, ok := errors.AsType[*RemoteError](err); ok {
+					switch remote.Status {
+					case http.StatusNotFound:
+						link.Problem = "doesn't serve share links"
+					case http.StatusConflict:
+						link.Problem = "doesn't have this share yet; open this page again in a moment"
+					}
 				}
 
 				f.Log.Warn("asking for a share link", "peer", peer.Host, "error", err)

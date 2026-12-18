@@ -432,6 +432,7 @@ The Share page lists a share's links, one for each server that serves it, labele
 The home asks every server that follows the project for its link, and a replica asks the home, with a signed `GET /federation/shares/link` naming the share and the member.
 A server answers only the project's home, or on the home only a follower, and only for a member who may see the link: the share's creator or a project administrator.
 Each request has three seconds, and a server that doesn't answer gets a row saying so instead of a link.
+Making or replacing a share on its home sends it to the servers that keep the project, for up to three seconds, before the Share page loads, so their links show straight away; a server that still doesn't have it says so, rather than seeming not to serve links.
 A local server serves no links, so nobody asks it, and its Share page exists only once it connects to a public server.
 Until something serves the project's links, the page says so and suggests hosting the project.
 
