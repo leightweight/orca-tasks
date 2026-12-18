@@ -5,7 +5,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
-	"strconv"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +14,11 @@ import (
 	"github.com/leightweight/orca-tasks/internal/testutil"
 )
 
-var shareLinkPattern = regexpFor(`(/s/(\d+)/[A-Za-z0-9_-]{43})"`)
+// shareLinkPattern matches a share link and its share's public ID.
+var shareLinkPattern = regexpFor(`(/s/([0-9a-f]{16})/[A-Za-z0-9_-]{43})"`)
+
+// shareRowPattern matches the ID the Share page's buttons use.
+var shareRowPattern = regexpFor(`id="share-(\d+)"`)
 
 // invite has alice create a user, who sets a password and enrolls, and adds
 // them to OPS as a member.
@@ -47,13 +51,18 @@ func shareSite(t *testing.T) (s *site, alice, bob *browser) {
 	return s, alice, bob
 }
 
-// createShare makes a share link for OPS-1 and returns its path.
+// createShare makes a share link for OPS-1 and returns its path on the
+// browser's server.
 func createShare(t *testing.T, b *browser, name, expires string) string {
 	t.Helper()
 
 	b.expectRedirect(b.post("/browse/OPS-1/shares", url.Values{"name": {name}, "expires": {expires}}), "/browse/OPS-1/shares#share-")
 
-	matches := shareLinkPattern.FindAllStringSubmatch(b.get("/browse/OPS-1/shares").body, -1)
+	// The page lists a link for each server that keeps the project; this is
+	// the browser's own server's.
+	own := regexpFor(`value="` + regexp.QuoteMeta(b.site.url) + `(/s/[0-9a-f]{16}/[A-Za-z0-9_-]{43})"`)
+
+	matches := own.FindAllStringSubmatch(b.get("/browse/OPS-1/shares").body, -1)
 	if len(matches) == 0 {
 		t.Fatal("the share page shows no link")
 	}
@@ -90,7 +99,7 @@ func TestManagingShareLinks(t *testing.T) {
 
 	// bob sees who the task is shared with, but not alice's link, and can't
 	// change it.
-	shareID := shareLinkPattern.FindStringSubmatch(page)[2]
+	shareID := shareRowPattern.FindStringSubmatch(page)[1]
 
 	bobs := bob.get("/browse/OPS-1/shares").body
 	if !strings.Contains(bobs, "<strong>Tyler</strong>") || strings.Contains(bobs, link) {
@@ -299,7 +308,8 @@ func TestReplacingOrRevokingALinkLocksTheGuestOut(t *testing.T) {
 				t.Fatalf("the guest's page: status %d", r.status)
 			}
 
-			alice.expectRedirect(alice.post("/browse/OPS-1/shares/"+shareID+"/"+action, nil), "/browse/OPS-1/shares")
+			row := shareRowPattern.FindStringSubmatch(alice.get("/browse/OPS-1/shares").body)[1]
+			alice.expectRedirect(alice.post("/browse/OPS-1/shares/"+row+"/"+action, nil), "/browse/OPS-1/shares")
 
 			if r := tyler.get("/shared/" + shareID); r.status != http.StatusNotFound {
 				t.Errorf("the guest's page after %s: status %d, want 404", action, r.status)
@@ -341,7 +351,7 @@ func TestAShareCookieOnlyOpensItsOwnTask(t *testing.T) {
 func lastUsed(t *testing.T, s *site, shareID string) *time.Time {
 	t.Helper()
 
-	id, err := strconv.ParseInt(shareID, 10, 64)
+	id, err := s.store.ShareIDByPublicID(testutil.Context(t), shareID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,4 +362,31 @@ func lastUsed(t *testing.T, s *site, shareID string) *time.Time {
 	}
 
 	return row.Share.LastUsedAt
+}
+
+// A link names its share by a random ID, not the share's row ID, which
+// counts every share the server made. Links made with the row ID still work.
+func TestShareLinksUseRandomIDs(t *testing.T) {
+	t.Parallel()
+
+	s, alice, _ := shareSite(t)
+	link := createShare(t, alice, "Tyler", "30")
+	publicID := shareLinkPattern.FindStringSubmatch(`"` + link + `"`)[2]
+	row := shareRowPattern.FindStringSubmatch(alice.get("/browse/OPS-1/shares").body)[1]
+
+	if strings.Contains(link, "/s/"+row+"/") {
+		t.Errorf("the link names the share by its row ID: %s", link)
+	}
+
+	// The same token under the row ID, as links made before had it.
+	old := strings.Replace(link, "/s/"+publicID+"/", "/s/"+row+"/", 1)
+
+	tyler := s.browser()
+	if r := tyler.get(old); r.status != http.StatusOK || !strings.Contains(r.body, "url=/shared/"+publicID) {
+		t.Errorf("a link made with the row ID: status %d: %.1500s", r.status, r.body)
+	}
+
+	if r := tyler.get("/shared/" + publicID); r.status != http.StatusOK {
+		t.Errorf("the guest page by the random ID: status %d", r.status)
+	}
 }

@@ -1075,7 +1075,7 @@ func (q *Queries) GetProjectMovedFrom(ctx context.Context, movedFrom *string) (P
 }
 
 const getShareByObjectURL = `-- name: GetShareByObjectURL :one
-SELECT  id, project_id, issue_id, creator_id, name, generation, created_at, expires_at, revoked_at, last_used_at, object_url
+SELECT  id, project_id, issue_id, creator_id, name, generation, created_at, expires_at, revoked_at, last_used_at, object_url, public_id
 FROM    shares
 WHERE   object_url = $1
 `
@@ -1095,6 +1095,7 @@ func (q *Queries) GetShareByObjectURL(ctx context.Context, objectUrl *string) (S
 		&i.RevokedAt,
 		&i.LastUsedAt,
 		&i.ObjectUrl,
+		&i.PublicID,
 	)
 	return i, err
 }
@@ -3293,7 +3294,7 @@ func (q *Queries) SnapshotIssues(ctx context.Context, projectID int64) ([]Snapsh
 }
 
 const snapshotShares = `-- name: SnapshotShares :many
-SELECT   s.id, s.project_id, s.issue_id, s.creator_id, s.name, s.generation, s.created_at, s.expires_at, s.revoked_at, s.last_used_at, s.object_url
+SELECT   s.id, s.project_id, s.issue_id, s.creator_id, s.name, s.generation, s.created_at, s.expires_at, s.revoked_at, s.last_used_at, s.object_url, s.public_id
         ,i.number   AS  issue_number
 FROM        shares  s
 INNER JOIN  issues  i   ON  i.id = s.issue_id
@@ -3329,6 +3330,7 @@ func (q *Queries) SnapshotShares(ctx context.Context, projectID int64) ([]Snapsh
 			&i.Share.RevokedAt,
 			&i.Share.LastUsedAt,
 			&i.Share.ObjectUrl,
+			&i.Share.PublicID,
 			&i.IssueNumber,
 		); err != nil {
 			return nil, err

@@ -647,7 +647,7 @@ func TestShareLinksWorkOnEveryCopy(t *testing.T) {
 	// too.
 	page := aliceB.get("/browse/OPS-1/shares").body
 
-	links := regexpFor(`value="(https?://[^"]+/s/\d+/[A-Za-z0-9_-]{43})"`).FindAllStringSubmatch(page, -1)
+	links := regexpFor(`value="(https?://[^"]+/s/[0-9a-f]{16}/[A-Za-z0-9_-]{43})"`).FindAllStringSubmatch(page, -1)
 	if len(links) != 2 || !strings.Contains(page, a.host()) || !strings.Contains(page, b.host()) {
 		t.Fatalf("the replica's Share page doesn't list both servers' links: %.4000s", page)
 	}
@@ -675,7 +675,7 @@ func TestShareLinksWorkOnEveryCopy(t *testing.T) {
 	}
 
 	// Revoking it on the home locks the guest out of the replica too.
-	id, err := strconv.ParseInt(shareID, 10, 64)
+	id, err := b.store.ShareIDByPublicID(testutil.Context(t), shareID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -723,7 +723,7 @@ func TestAHostedProjectsShareLinksAreOnThePublicServer(t *testing.T) {
 	alice.expectRedirect(alice.post("/projects/OPS/hosting/start", nil), "/projects/OPS/settings")
 
 	page := alice.get("/browse/OPS-1/shares").body
-	link := find(t, regexpFor(`value="(`+regexp.QuoteMeta(a.url)+`/s/\d+/[A-Za-z0-9_-]{43})"`), page)
+	link := find(t, regexpFor(`value="(`+regexp.QuoteMeta(a.url)+`/s/[0-9a-f]{16}/[A-Za-z0-9_-]{43})"`), page)
 	path := strings.TrimPrefix(link, a.url)
 	shareID := shareLinkPattern.FindStringSubmatch(`"` + path + `"`)[2]
 
@@ -1797,7 +1797,7 @@ func TestANewShareShowsEveryServersLinkStraightAway(t *testing.T) {
 	aliceA.expectRedirect(aliceA.post("/browse/OPS-1/shares", url.Values{"name": {"Tyler"}, "expires": {"30"}}), "/browse/OPS-1/shares#share-")
 
 	page := aliceA.get("/browse/OPS-1/shares").body
-	if !regexpFor(`value="` + regexp.QuoteMeta(b.url) + `/s/\d+/[A-Za-z0-9_-]{43}"`).MatchString(page) {
+	if !regexpFor(`value="` + regexp.QuoteMeta(b.url) + `/s/[0-9a-f]{16}/[A-Za-z0-9_-]{43}"`).MatchString(page) {
 		t.Errorf("the Share page doesn't have b's link right after making the share: %.4000s", mainOf(page))
 	}
 }

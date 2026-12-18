@@ -385,9 +385,11 @@ func (f *Federation) serveShareLink(r *http.Request, peer db.Peer, _ []byte) (in
 	return http.StatusOK, shareLinkAnswer{Link: f.ShareLink(share), LastUsed: share.LastUsedAt}, nil
 }
 
-// ShareLink is this server's link for a share.
+// ShareLink is this server's link for a share. It names the share by its
+// random public ID, and the token, made from the share's row ID, is what
+// lets a guest in.
 func (f *Federation) ShareLink(share db.Share) string {
-	return f.BaseURL + "/s/" + strconv.FormatInt(share.ID, 10) + "/" + f.ShareLinks.Token(share.ID, share.Generation)
+	return f.BaseURL + "/s/" + share.PublicID + "/" + f.ShareLinks.Token(share.ID, share.Generation)
 }
 
 // RemoteLink is another server's link for a share, or why there isn't one.

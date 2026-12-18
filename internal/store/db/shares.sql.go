@@ -38,7 +38,7 @@ func (q *Queries) GetAttachment(ctx context.Context, id int64) (Attachment, erro
 }
 
 const getShare = `-- name: GetShare :one
-SELECT   s.id, s.project_id, s.issue_id, s.creator_id, s.name, s.generation, s.created_at, s.expires_at, s.revoked_at, s.last_used_at, s.object_url
+SELECT   s.id, s.project_id, s.issue_id, s.creator_id, s.name, s.generation, s.created_at, s.expires_at, s.revoked_at, s.last_used_at, s.object_url, s.public_id
         ,i.id, i.project_id, i.number, i.summary, i.description, i.status_id, i.type_id, i.priority_id, i.reporter_id, i.assignee_id, i.labels, i.created_at, i.updated_at, i.parent_id
         ,m.key          AS  project_key
         ,r.display_name AS  reporter_name
@@ -79,6 +79,7 @@ func (q *Queries) GetShare(ctx context.Context, id int64) (GetShareRow, error) {
 		&i.Share.RevokedAt,
 		&i.Share.LastUsedAt,
 		&i.Share.ObjectUrl,
+		&i.Share.PublicID,
 		&i.Issue.ID,
 		&i.Issue.ProjectID,
 		&i.Issue.Number,
@@ -101,7 +102,7 @@ func (q *Queries) GetShare(ctx context.Context, id int64) (GetShareRow, error) {
 }
 
 const getShareByID = `-- name: GetShareByID :one
-SELECT  id, project_id, issue_id, creator_id, name, generation, created_at, expires_at, revoked_at, last_used_at, object_url
+SELECT  id, project_id, issue_id, creator_id, name, generation, created_at, expires_at, revoked_at, last_used_at, object_url, public_id
 FROM    shares
 WHERE   id = $1
 `
@@ -121,6 +122,7 @@ func (q *Queries) GetShareByID(ctx context.Context, id int64) (Share, error) {
 		&i.RevokedAt,
 		&i.LastUsedAt,
 		&i.ObjectUrl,
+		&i.PublicID,
 	)
 	return i, err
 }
@@ -192,7 +194,7 @@ VALUES
     ,$5
     ,$6)
 RETURNING
-    id, project_id, issue_id, creator_id, name, generation, created_at, expires_at, revoked_at, last_used_at, object_url
+    id, project_id, issue_id, creator_id, name, generation, created_at, expires_at, revoked_at, last_used_at, object_url, public_id
 `
 
 type InsertShareParams struct {
@@ -226,12 +228,13 @@ func (q *Queries) InsertShare(ctx context.Context, arg InsertShareParams) (Share
 		&i.RevokedAt,
 		&i.LastUsedAt,
 		&i.ObjectUrl,
+		&i.PublicID,
 	)
 	return i, err
 }
 
 const listShares = `-- name: ListShares :many
-SELECT   s.id, s.project_id, s.issue_id, s.creator_id, s.name, s.generation, s.created_at, s.expires_at, s.revoked_at, s.last_used_at, s.object_url
+SELECT   s.id, s.project_id, s.issue_id, s.creator_id, s.name, s.generation, s.created_at, s.expires_at, s.revoked_at, s.last_used_at, s.object_url, s.public_id
         ,u.display_name                     AS  creator_name
         ,COALESCE(u.owner_id, u.id)::BIGINT AS  creator_account
 FROM        shares      s
@@ -272,6 +275,7 @@ func (q *Queries) ListShares(ctx context.Context, issueID int64) ([]ListSharesRo
 			&i.Share.RevokedAt,
 			&i.Share.LastUsedAt,
 			&i.Share.ObjectUrl,
+			&i.Share.PublicID,
 			&i.CreatorName,
 			&i.CreatorAccount,
 		); err != nil {
@@ -317,6 +321,19 @@ type RevokeShareParams struct {
 func (q *Queries) RevokeShare(ctx context.Context, arg RevokeShareParams) error {
 	_, err := q.db.Exec(ctx, revokeShare, arg.RevokedAt, arg.ID)
 	return err
+}
+
+const shareIDByPublicID = `-- name: ShareIDByPublicID :one
+SELECT  id
+FROM    shares
+WHERE   public_id = $1
+`
+
+func (q *Queries) ShareIDByPublicID(ctx context.Context, publicID string) (int64, error) {
+	row := q.db.QueryRow(ctx, shareIDByPublicID, publicID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const touchShare = `-- name: TouchShare :exec

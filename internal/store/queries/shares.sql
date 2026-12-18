@@ -101,3 +101,8 @@ WHERE   id = @id;
 SELECT  *
 FROM    shares
 WHERE   id = @id;
+
+-- name: ShareIDByPublicID :one
+SELECT  id
+FROM    shares
+WHERE   public_id = @public_id;

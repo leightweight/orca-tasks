@@ -64,6 +64,24 @@ func (w *Web) validShare(ctx context.Context, id int64, token string) (db.GetSha
 	return row, ok, nil
 }
 
+// shareFromPath is the share a guest URL names: by its random public ID, or
+// by its row ID in a link made before shares had one.
+func (w *Web) shareFromPath(ctx context.Context, idText string) (int64, bool, error) {
+	if id, err := strconv.ParseInt(idText, 10, 64); err == nil {
+		return id, true, nil
+	}
+
+	id, err := w.Store.ShareIDByPublicID(ctx, idText)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+
+	return id, err == nil, err
+}
+
+// guestPath is a share's guest page.
+func guestPath(share db.Share) string { return "/shared/" + share.PublicID }
+
 func shareCookieName(id int64) string {
 	return shareCookiePrefix + strconv.FormatInt(id, 10)
 }
@@ -93,8 +111,13 @@ type openSharePage struct {
 // than redirecting. It saves the token in a cookie and moves the browser on
 // to the task, so the token leaves the address bar and the history.
 func (w *Web) openShare(rw http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	id, found, err := w.shareFromPath(r.Context(), r.PathValue("id"))
 	if err != nil {
+		w.guestError(rw, r, err)
+		return
+	}
+
+	if !found {
 		w.linkGone(rw, r)
 		return
 	}
@@ -139,7 +162,7 @@ func (w *Web) openShare(rw http.ResponseWriter, r *http.Request) {
 		Summary:  row.Issue.Summary,
 		Name:     row.Share.Name,
 		URL:      w.BaseURL + r.URL.Path,
-		Continue: "/shared/" + strconv.FormatInt(id, 10),
+		Continue: guestPath(row.Share),
 	}
 
 	w.guestWrite(rw, r, http.StatusOK, "share_open", key+": "+row.Issue.Summary, "", page)
@@ -149,15 +172,20 @@ type guestPage struct {
 	issuePage
 
 	Name    string
-	ShareID int64
+	ShareID string
 	Action  string
 	Body    string
 }
 
 // guestShare finds the share a guest page's path names, from its cookie.
 func (w *Web) guestShare(rw http.ResponseWriter, r *http.Request) (db.GetShareRow, bool) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	id, found, err := w.shareFromPath(r.Context(), r.PathValue("id"))
 	if err != nil {
+		w.guestError(rw, r, err)
+		return db.GetShareRow{}, false
+	}
+
+	if !found {
 		w.linkGone(rw, r)
 		return db.GetShareRow{}, false
 	}
@@ -227,8 +255,8 @@ func (w *Web) showGuestTask(rw http.ResponseWriter, r *http.Request, row db.GetS
 		Updated:     i.UpdatedAt,
 		Description: markdown(i.Description),
 		Name:        row.Share.Name,
-		ShareID:     row.Share.ID,
-		Action:      "/shared/" + strconv.FormatInt(row.Share.ID, 10) + "/comments",
+		ShareID:     row.Share.PublicID,
+		Action:      guestPath(row.Share) + "/comments",
 		Body:        body,
 	}
 
@@ -293,7 +321,7 @@ func (w *Web) guestComment(rw http.ResponseWriter, r *http.Request) {
 
 	comment, err := w.Store.AddGuestComment(store.WithQueue(r.Context()), row.Share, row.Issue, body)
 	if errors.Is(err, store.ErrQueued) {
-		http.Redirect(rw, r, "/shared/"+strconv.FormatInt(row.Share.ID, 10)+"#waiting", http.StatusSeeOther)
+		http.Redirect(rw, r, guestPath(row.Share)+"#waiting", http.StatusSeeOther)
 		return
 	}
 
@@ -309,7 +337,7 @@ func (w *Web) guestComment(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	http.Redirect(rw, r, "/shared/"+strconv.FormatInt(row.Share.ID, 10)+"#comment-"+strconv.FormatInt(comment.ID, 10), http.StatusSeeOther)
+	http.Redirect(rw, r, guestPath(row.Share)+"#comment-"+strconv.FormatInt(comment.ID, 10), http.StatusSeeOther)
 }
 
 // guestDismissWaiting withdraws a guest's comment that waits for the
@@ -331,7 +359,7 @@ func (w *Web) guestDismissWaiting(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	http.Redirect(rw, r, "/shared/"+strconv.FormatInt(row.Share.ID, 10)+"#comments", http.StatusSeeOther)
+	http.Redirect(rw, r, guestPath(row.Share)+"#comments", http.StatusSeeOther)
 }
 
 // guestError logs an error and shows a generic page that links nowhere.

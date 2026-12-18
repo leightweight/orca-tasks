@@ -258,6 +258,7 @@ type Share struct {
 	RevokedAt  *time.Time
 	LastUsedAt *time.Time
 	ObjectUrl  *string
+	PublicID   string
 }
 
 type Status struct {

@@ -306,7 +306,7 @@ Creating a share, renaming it, replacing its link, and revoking it are changes l
 They go to the home, which logs them and sends them to every replica.
 
 Each server that has a copy of the project and that guests can reach serves the share at a link of its own.
-A link is `{base}/s/{id}/{token}`, with the share's ID on that server and a token that server makes from its own secret key, so no server can make another's links.
+A link is `{base}/s/{id}/{token}`, with the share's public ID on that server and a token that server makes from its own secret key, so no server can make another's links.
 A local server has no link, since nobody else can reach it.
 Sharing never sends the project to a server that doesn't already have a copy.
 
