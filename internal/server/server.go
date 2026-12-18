@@ -45,6 +45,10 @@ type Config struct {
 
 	// Now is the clock, for tests. Nil means time.Now.
 	Now func() time.Time
+
+	// Version is the release the server runs, which the web interface shows
+	// to people who are signed in.
+	Version string
 }
 
 // App is a configured server, before it listens.
@@ -142,6 +146,7 @@ func Build(ctx context.Context, s *store.Store, cfg Config, log *slog.Logger) (*
 		PasswordOnly: cfg.PasswordOnly,
 		Files:        files,
 		MaxUpload:    cfg.MaxUpload,
+		Version:      cfg.Version,
 	}
 
 	// Local mode has no share links, since nobody else can reach it, but it

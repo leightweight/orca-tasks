@@ -608,6 +608,7 @@ A form that fails shows again with the problem and what was typed.
 Pages are organized around projects.
 A Projects link in the top bar opens the project list.
 A sidebar has a project selector, which lists projects by name and ends with New project, then Tasks, Members, and Settings for the selected project, and, for site administrators, the administration pages at its foot.
+The foot of the sidebar also shows the release the server runs, such as `orca-tasks 0.5.0`, to everyone signed in, so people can say which release they're on when they report a problem; pages for people who aren't signed in don't show it.
 The selected project is the one the page belongs to, or the one the user opened last, and `/` opens that project's tasks.
 A profile menu at the top right has Profile, API keys, Agents, and Sign out, and those three account pages share tabs.
 

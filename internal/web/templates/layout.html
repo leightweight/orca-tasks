@@ -57,8 +57,8 @@
       {{end}}
       </ul>
     </nav>
-    {{if .User.SiteAdmin}}
     <footer>
+      {{if .User.SiteAdmin}}
       <nav aria-label="Site administration">
         <p class="label">Admin</p>
         <ul>
@@ -68,8 +68,9 @@
           {{if $.Federation}}<li><a href="/admin/federation"{{if current $.Path "/admin/federation"}} aria-current="page"{{end}}>Federation</a></li>{{end}}
         </ul>
       </nav>
+      {{end}}
+      {{with .Version}}<p class="version">orca-tasks {{.}}</p>{{end}}
     </footer>
-    {{end}}
   </aside>
   <main>
     <div class="container">{{template "page" .}}</div>

@@ -582,3 +582,20 @@ func TestLoginSendsAFreshInstallToSetup(t *testing.T) {
 	b.expectRedirect(b.get("/login"), "/setup")
 	b.expectRedirect(b.post("/login", url.Values{"username": {"alice"}, "password": {"x"}}), "/setup")
 }
+
+func TestSignedInPagesShowTheVersion(t *testing.T) {
+	t.Parallel()
+
+	s := newSiteWith(t, func(cfg *server.Config) { cfg.Version = "1.2.3-test" })
+
+	// Someone who isn't signed in can't tell which release the server runs.
+	if page := s.browser().get("/login").body; strings.Contains(page, "1.2.3-test") {
+		t.Errorf("the sign-in page shows the version: %.2000s", page)
+	}
+
+	alice, _ := signUp(t, s)
+
+	if page := alice.get("/projects").body; !strings.Contains(page, `<p class="version">orca-tasks 1.2.3-test</p>`) {
+		t.Errorf("a signed-in page doesn't show the version: %.4000s", page)
+	}
+}

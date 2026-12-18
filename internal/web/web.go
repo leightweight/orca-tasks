@@ -59,6 +59,9 @@ type Limiter = jira.Limiter
 
 // Web is the web interface.
 type Web struct {
+	// Version is the release the server runs.
+	Version string
+
 	Store     *store.Store
 	Catalog   *store.Catalog
 	Box       *auth.SecretBox
@@ -390,6 +393,10 @@ type view struct {
 	// Federation shows the federation administration link.
 	Federation bool
 
+	// Version is the release the server runs, shown to people who are signed
+	// in.
+	Version string
+
 	BaseURL string
 	Flash   string
 	Error   string
@@ -461,6 +468,7 @@ func (w *Web) newView(r *http.Request, title string, data any) view {
 		Path:         r.URL.Path,
 		PasswordOnly: w.PasswordOnly,
 		Federation:   w.Federation != nil,
+		Version:      w.Version,
 		User:         currentUser(r.Context()),
 		BaseURL:      w.BaseURL,
 		Data:         data,

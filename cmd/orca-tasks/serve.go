@@ -55,6 +55,7 @@ func (c *serveCmd) Run(ctx context.Context) error {
 		Addr:                  cmpOr(c.Addr, ":8080"),
 		TrustedProxies:        c.TrustedProxies,
 		SuppressCreatedDetail: c.SuppressCreatedDetail,
+		Version:               version,
 	}
 
 	if c.Local {
