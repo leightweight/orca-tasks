@@ -382,6 +382,7 @@ A replica checks that each person's actor URL is under their server's base URL w
 
 A project administrator adds someone on another server from the Add member page by entering `name@host`.
 The home sends their server an Invite, which shows on their Projects page until they join or decline.
+Declining sends the home a `Reject`, and the home drops the invitation.
 Until then, the project's members page lists it as waiting to accept, and its administrators can withdraw it, which sends their server an `Undo` that removes it from the Projects page.
 If their server misses the `Undo`, joining gets a 410 from the home, and their server drops the invitation and says it was withdrawn.
 Joining sends an Accept to the home, which adds the membership and makes the joiner's server a follower of the project.

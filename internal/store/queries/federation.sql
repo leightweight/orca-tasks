@@ -626,6 +626,14 @@ WHERE   activity_id = @activity_id
         AND direction = 'received'
         AND answered_at IS NULL;
 
+-- name: DeclineSentInvite :exec
+-- The invitee declining an invitation a project sent.
+DELETE
+FROM    federation_invites
+WHERE   id = @id
+        AND direction = 'sent'
+        AND answered_at IS NULL;
+
 -- name: DeleteInvite :exec
 DELETE
 FROM    federation_invites

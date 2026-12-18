@@ -2052,3 +2052,28 @@ func TestWithdrawingAnInvitation(t *testing.T) {
 		t.Errorf("accepting a withdrawn invitation made b's user a member: %.3000s", mainOf(page))
 	}
 }
+
+func TestDecliningAnInvitationTellsTheHome(t *testing.T) {
+	t.Parallel()
+
+	a, b := newSite(t), newSite(t)
+	aliceA, _ := signUp(t, a)
+	aliceB, _ := signUp(t, b)
+
+	federate(t, map[*site]*browser{a: aliceA, b: aliceB})
+	aliceA.expectRedirect(aliceA.post("/projects", url.Values{"key": {"OPS"}, "name": {"Operations"}}), "/projects/OPS/tasks")
+
+	remote := "alice@" + b.host()
+	aliceA.expectRedirect(aliceA.post("/projects/OPS/members", url.Values{"username": {remote}}), "/projects/OPS/members")
+
+	if page := aliceA.get("/projects/OPS/members").body; !strings.Contains(page, remote) {
+		t.Fatalf("a doesn't list the invitation: %.3000s", mainOf(page))
+	}
+
+	decline := find(t, regexpFor(`action="(/invitations/\d+/decline)"`), aliceB.get("/projects").body)
+	aliceB.expectRedirect(aliceB.post(decline, nil), "/projects")
+
+	if page := aliceA.get("/projects/OPS/members").body; strings.Contains(page, remote) {
+		t.Errorf("a still lists the declined invitation: %.3000s", mainOf(page))
+	}
+}

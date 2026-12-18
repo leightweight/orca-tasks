@@ -327,6 +327,20 @@ func (q *Queries) CreateFederationToken(ctx context.Context, arg CreateFederatio
 	return i, err
 }
 
+const declineSentInvite = `-- name: DeclineSentInvite :exec
+DELETE
+FROM    federation_invites
+WHERE   id = $1
+        AND direction = 'sent'
+        AND answered_at IS NULL
+`
+
+// The invitee declining an invitation a project sent.
+func (q *Queries) DeclineSentInvite(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, declineSentInvite, id)
+	return err
+}
+
 const deferQueuedChanges = `-- name: DeferQueuedChanges :exec
 UPDATE  pending_changes
 SET      attempts           = attempts + 1

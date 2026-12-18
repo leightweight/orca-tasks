@@ -110,6 +110,43 @@ func (f *Federation) Invite(ctx context.Context, project db.Project, inviter db.
 	return invitee, nil
 }
 
+// declineInvite is a remote user declining an invitation, which the project
+// stops listing as waiting.
+func (f *Federation) declineInvite(ctx context.Context, peer db.Peer, a Activity) (int, any, error) {
+	var inviteID string
+	if err := json.Unmarshal(a.Object, &inviteID); err != nil {
+		return 0, nil, badRequest("a Reject names the invitation it declines")
+	}
+
+	invite, err := f.Store.GetInviteByActivity(ctx, inviteID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return http.StatusAccepted, nil, nil
+	}
+
+	if err != nil {
+		return 0, nil, err
+	}
+
+	if invite.Direction != "sent" || invite.PeerID != peer.ID {
+		return 0, nil, errNotFound
+	}
+
+	invitee, err := f.Store.GetPrincipal(ctx, invite.PrincipalID)
+	if err != nil {
+		return 0, nil, err
+	}
+
+	if invitee.ActorUrl == nil || *invitee.ActorUrl != a.Actor {
+		return 0, nil, forbidden("only the invited user can decline an invitation")
+	}
+
+	if err := f.Store.DeclineSentInvite(ctx, invite.ID); err != nil {
+		return 0, nil, err
+	}
+
+	return http.StatusAccepted, nil, nil
+}
+
 // RevokeInvite withdraws one of a project's invitations nobody has answered,
 // and tells the invited server, so it stops offering it. If that server
 // can't be reached, it learns when the invitation is accepted.

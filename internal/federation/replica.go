@@ -102,11 +102,20 @@ func (f *Federation) AnswerInvite(ctx context.Context, user db.Principal, invite
 		return db.Project{}, cmpErr(err, pgx.ErrNoRows)
 	}
 
+	object, _ := json.Marshal(invite.ActivityID)
+
+	// Declining tells the home, so it stops listing the invitation as
+	// waiting. If the home can't be reached, the invitation stays declined
+	// here, and its administrators can withdraw it.
 	if !accept {
+		reject := Activity{Context: activityStreams, ID: f.newID(), Type: "Reject", Actor: f.UserActor(user.Username), Target: invite.ProjectUrl, Object: object}
+		if err := f.Do(ctx, http.MethodPost, peer.BaseUrl+"/federation/inbox", reject, nil); err != nil {
+			f.Log.Warn("telling a server an invitation was declined", "peer", peer.Host, "error", err)
+		}
+
 		return db.Project{}, nil
 	}
 
-	object, _ := json.Marshal(invite.ActivityID)
 	activity := Activity{Context: activityStreams, ID: f.newID(), Type: "Accept", Actor: f.UserActor(user.Username), Target: invite.ProjectUrl, Object: object}
 
 	if err := f.Do(ctx, http.MethodPost, peer.BaseUrl+"/federation/inbox", activity, nil); err != nil {

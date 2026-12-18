@@ -99,6 +99,8 @@ func (f *Federation) inbox(r *http.Request, peer db.Peer, body []byte) (int, any
 		return f.acceptInvite(ctx, peer, a)
 	case "Undo":
 		return f.receiveUndo(ctx, peer, a)
+	case "Reject":
+		return f.declineInvite(ctx, peer, a)
 	case "Announce":
 		return f.receiveAnnounce(ctx, peer, a)
 	case "Delete":
