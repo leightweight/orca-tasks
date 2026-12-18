@@ -1,9 +1,10 @@
 {{define "intro"}}<p>{{.Data.Project.Name}}{{if ne .Data.Project.Key .Data.Membership.Key}} · its own key is <code>{{.Data.Project.Key}}</code>{{end}}</p>{{end}}
-{{define "actions"}}<a class="button" href="/projects/{{.Data.Membership.Key}}/tasks/new">New task</a>{{end}}
+{{define "actions"}}{{if not .Data.Project.DetachedAt}}<a class="button" href="/projects/{{.Data.Membership.Key}}/tasks/new">New task</a>{{end}}{{end}}
 {{define "content"}}
 {{$d := .Data}}
 {{$f := .Data.Filters}}
 {{with .Data.SplitWith}}<div role="alert" data-variant="warning">This project has two homes, this server and <code>{{.}}</code>, after a move that didn't finish, so changes made on either don't reach the other until {{if $d.Stepping}}an administrator here settles it in the project's settings{{else}}<code>{{.}}</code>'s administrators settle it{{end}}.</div>{{end}}
+{{if $d.Project.DetachedAt}}<div role="alert" data-variant="warning"><span>This copy is read-only, because it no longer follows its home. A member can make it a project of this server's own from the <a href="/projects/{{$d.Membership.Key}}/settings">project's settings</a>.</span></div>{{end}}
 {{with .Data.Waiting}}<section class="card">{{template "waiting" dict "Changes" . "Home" $d.Home "Action" (print "/projects/" $d.Membership.Key "/waiting/")}}</section>{{end}}
 <section class="card">
   <header class="card-header">

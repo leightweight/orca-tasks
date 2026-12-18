@@ -1,10 +1,11 @@
 {{define "crumbs"}}<a class="crumbs" href="/projects/{{.Data.ProjectKey}}/tasks">Tasks</a>{{end}}
-{{define "actions"}}<div class="buttons">{{if .Data.Sharing}}<a class="button outline" href="/browse/{{.Data.Key}}/shares">Share</a>{{end}}<a class="button outline" href="/projects/{{.Data.ProjectKey}}/tasks/new?parent={{.Data.Key}}">New child task</a><a class="button" href="/browse/{{.Data.Key}}/edit">Edit</a></div>{{end}}
+{{define "actions"}}{{if not .Data.ReadOnly}}<div class="buttons">{{if .Data.Sharing}}<a class="button outline" href="/browse/{{.Data.Key}}/shares">Share</a>{{end}}<a class="button outline" href="/projects/{{.Data.ProjectKey}}/tasks/new?parent={{.Data.Key}}">New child task</a><a class="button" href="/browse/{{.Data.Key}}/edit">Edit</a></div>{{end}}{{end}}
 {{define "content"}}
 {{$key := .Data.Key}}
+{{if .Data.ReadOnly}}<div role="alert" data-variant="warning"><span>This copy is read-only, because it no longer follows its home. A member can make it a project of this server's own from the <a href="/projects/{{.Data.ProjectKey}}/settings">project's settings</a>.</span></div>{{end}}
 <div class="split">
   <div class="split-main">
-    <section class="card markdown">{{with .Data.Description}}{{.}}{{else}}<p class="text-light">No description. <a href="/browse/{{$key}}/edit">Add one</a>.</p>{{end}}</section>
+    <section class="card markdown">{{with .Data.Description}}{{.}}{{else}}<p class="text-light">No description.{{if not .Data.ReadOnly}} <a href="/browse/{{$key}}/edit">Add one</a>.{{end}}</p>{{end}}</section>
     {{if or .Data.ChildOpen .Data.ChildDone}}
     {{$filter := .Data.ChildFilter}}
     <section class="card" id="children">
@@ -28,17 +29,20 @@
     {{end}}
     <section class="card">
       <h2>Attachments</h2>
-      {{with .Data.Attachments}}<ul class="files">{{range .}}<li><a href="{{.URL}}">{{.Name}}</a> <span class="text-light small">{{bytes .Size}}</span></li>{{end}}</ul>{{end}}
+      {{with .Data.Attachments}}<ul class="files">{{range .}}<li><a href="{{.URL}}">{{.Name}}</a> <span class="text-light small">{{bytes .Size}}</span></li>{{end}}</ul>{{else}}{{if .Data.ReadOnly}}<p>No attachments.</p>{{end}}{{end}}
+      {{if not .Data.ReadOnly}}
       <form method="post" action="/browse/{{$key}}/attachments" enctype="multipart/form-data" class="inline">
         <label>Attach files <input type="file" name="file" multiple required></label>
         <button data-variant="secondary">Upload</button>
       </form>
+      {{end}}
     </section>
     <section class="card" id="comments">
       <h2>Comments</h2>
       {{range .Data.Comments}}<article class="comment" id="comment-{{.ID}}"><header><strong>{{.Author}}</strong> · {{ago .Created}}</header><div class="markdown">{{.Body}}</div></article>
       {{else}}<p>No comments yet.</p>{{end}}
       {{with .Data.Waiting}}{{template "waiting" dict "Changes" . "Home" $.Data.Home "Action" (print "/browse/" $key "/waiting/")}}{{end}}
+      {{if not .Data.ReadOnly}}
       <form method="post" action="/browse/{{$key}}/comments" class="stack-fields comment-form" id="comment">
         <div class="markdown-field">
           <div class="field-header">
@@ -51,9 +55,18 @@
         </div>
         <div><button>Comment</button></div>
       </form>
+      {{end}}
     </section>
   </div>
   <aside class="split-side">
+    {{if .Data.ReadOnly}}
+    <section class="card">
+      <dl class="fields">
+        <dt>Status</dt><dd>{{template "status" .Data}}</dd>
+        <dt>Assignee</dt><dd>{{or .Data.Assignee "Unassigned"}}</dd>
+      </dl>
+    </section>
+    {{else}}
     <section class="card">
       <form method="post" action="/browse/{{$key}}/status" class="stack-fields">
         <label>Status
@@ -76,6 +89,7 @@
         <div class="buttons"><button class="small" data-variant="secondary">Assign</button>{{if ne .Data.AssigneeUsername .User.Username}}<button class="small outline" name="me" value="1">Assign to me</button>{{end}}</div>
       </form>
     </section>
+    {{end}}
     <section class="card">
       <dl class="fields">
         <dt>Type</dt><dd>{{.Data.Type}}</dd>

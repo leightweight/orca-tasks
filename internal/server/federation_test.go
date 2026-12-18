@@ -1015,9 +1015,36 @@ func TestForkingACopyWhoseHomeDeletedIt(t *testing.T) {
 		return strings.Contains(aliceB.get("/projects/OPS/settings").body, "/projects/OPS/fork")
 	})
 
+	// The read-only copy's pages say so, and offer no changes.
+	changes := []string{`action="/browse/OPS-1/comments"`, `action="/browse/OPS-1/status"`, `action="/browse/OPS-1/attachments"`, `href="/browse/OPS-1/edit"`}
+
+	page := aliceB.get("/browse/OPS-1").body
+	if !strings.Contains(page, "This copy is read-only") || !strings.Contains(page, "Rotate the keys") {
+		t.Errorf("the read-only copy's task doesn't say it's read-only: %.3000s", mainOf(page))
+	}
+
+	for _, change := range changes {
+		if strings.Contains(page, change) {
+			t.Errorf("the read-only copy's task offers %s", change)
+		}
+	}
+
+	list := aliceB.get("/projects/OPS/tasks").body
+	if !strings.Contains(list, "This copy is read-only") || strings.Contains(list, `href="/projects/OPS/tasks/new"`) {
+		t.Errorf("the read-only copy's task list offers a new task: %.3000s", mainOf(list))
+	}
+
 	aliceB.expectRedirect(aliceB.post("/projects/OPS/fork", nil), "/projects/OPS/settings")
 
-	page := aliceB.get("/projects/OPS/settings").body
+	// The fork's pages offer changes again.
+	page = aliceB.get("/browse/OPS-1").body
+	for _, change := range changes {
+		if !strings.Contains(page, change) {
+			t.Errorf("the forked project's task doesn't offer %s", change)
+		}
+	}
+
+	page = aliceB.get("/projects/OPS/settings").body
 	if strings.Contains(page, "home is") || !strings.Contains(page, "Delete project") {
 		t.Errorf("the forked project isn't this server's own: %.3000s", page)
 	}

@@ -61,6 +61,10 @@ type issuePage struct {
 	// Sharing shows the Share button, except on a local server that isn't
 	// connected to a public one, which could serve its links.
 	Sharing bool
+
+	// ReadOnly is a copy that no longer follows its home, which refuses
+	// every change, so the page offers none.
+	ReadOnly bool
 }
 
 type issueLink struct {
@@ -242,6 +246,14 @@ func (w *Web) browse(rw http.ResponseWriter, r *http.Request) {
 		w.serverError(rw, r, err)
 		return
 	}
+
+	project, err := w.Store.GetProject(ctx, i.ProjectID)
+	if err != nil {
+		w.serverError(rw, r, err)
+		return
+	}
+
+	page.ReadOnly = project.DetachedAt != nil
 
 	members, err := w.Store.ListMembers(ctx, i.ProjectID)
 	if err != nil {
