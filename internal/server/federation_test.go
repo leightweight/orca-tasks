@@ -1034,6 +1034,13 @@ func TestForkingACopyWhoseHomeDeletedIt(t *testing.T) {
 		t.Errorf("the read-only copy's task list offers a new task: %.3000s", mainOf(list))
 	}
 
+	// A site administrator adding someone to it hears why they can't.
+	admin := find(t, regexpFor(`href="(/admin/projects/\d+)">OPS<`), aliceB.get("/admin/projects").body)
+	r := aliceB.post(admin+"/members", url.Values{"username": {"alice"}, "role": {"member"}})
+	if r.status != http.StatusBadRequest || !strings.Contains(r.body, "read-only") {
+		t.Errorf("adding a member to the read-only copy: status %d: %.2000s", r.status, mainOf(r.body))
+	}
+
 	aliceB.expectRedirect(aliceB.post("/projects/OPS/fork", nil), "/projects/OPS/settings")
 
 	// The fork's pages offer changes again.

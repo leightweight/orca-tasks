@@ -807,6 +807,11 @@ func (w *Web) addMemberTo(rw http.ResponseWriter, r *http.Request, page formPage
 		return
 	}
 
+	if store.IsFederationError(err) {
+		w.renderMemberForm(rw, r, text.Capitalize(err.Error())+".", page)
+		return
+	}
+
 	if err != nil {
 		w.serverError(rw, r, err)
 		return
