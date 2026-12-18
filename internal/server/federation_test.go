@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -175,9 +176,19 @@ func TestFederationNeedsSignedRequestsFromApprovedServers(t *testing.T) {
 func sharedProject(t *testing.T) (a, b *site, aliceA, aliceB *browser) {
 	t.Helper()
 
+	a, b, aliceA, aliceB, _ = sharedProjectWithSecret(t)
+
+	return a, b, aliceA, aliceB
+}
+
+// sharedProjectWithSecret is sharedProject, with the TOTP secret of alice
+// on b, which making an API key asks for.
+func sharedProjectWithSecret(t *testing.T) (a, b *site, aliceA, aliceB *browser, secretB string) {
+	t.Helper()
+
 	a, b = newSite(t), newSite(t)
 	aliceA, _ = signUp(t, a)
-	aliceB, _ = signUp(t, b)
+	aliceB, secretB = signUp(t, b)
 
 	federate(t, map[*site]*browser{a: aliceA, b: aliceB})
 
@@ -195,7 +206,7 @@ func sharedProject(t *testing.T) (a, b *site, aliceA, aliceB *browser) {
 	accept := find(t, regexpFor(`action="(/invitations/\d+/accept)"`), projects)
 	aliceB.expectRedirect(aliceB.post(accept, nil), "/projects/OPS/tasks")
 
-	return a, b, aliceA, aliceB
+	return a, b, aliceA, aliceB, secretB
 }
 
 func TestARemoteMemberWorksOnAReplica(t *testing.T) {
@@ -354,6 +365,47 @@ func TestAttachmentsTravelBetweenServers(t *testing.T) {
 	if page := aliceA.get("/browse/OPS-1").body; !strings.Contains(page, `href="`+a.url+homeNotes+`"`) {
 		t.Errorf("the home's comment doesn't link to the home's copy %s: %.3000s", homeNotes, page)
 	}
+}
+
+func TestAnAgentsFirstChangeOnAReplicaCanBeAnUpload(t *testing.T) {
+	t.Parallel()
+
+	_, b, aliceA, aliceB, secret := sharedProjectWithSecret(t)
+
+	aliceB.expectRedirect(aliceB.post("/account/agents", url.Values{"username": {"claude"}, "display_name": {"Claude"}}), "/account/agents")
+
+	agentID := find(t, regexp.MustCompile(`<option value="(\d+)">alice/claude \(agent\)`), aliceB.get("/account/keys/new").body)
+	aliceB.expectRedirect(aliceB.post("/account/keys", url.Values{
+		"name": {"laptop"}, "principal": {agentID}, "access": {"write"}, "scope": {"all"}, "expires": {"0"}, "code": {aliceB.code(secret)},
+	}), "/account/keys")
+
+	key := find(t, keyPattern, aliceB.get("/account/keys").body)
+
+	// The home hasn't heard of the agent before its upload.
+	var form bytes.Buffer
+
+	parts := multipart.NewWriter(&form)
+	part, _ := parts.CreateFormFile("file", "notes.txt")
+	_, _ = part.Write([]byte("contents of notes.txt"))
+	_ = parts.Close()
+
+	request, err := http.NewRequestWithContext(testutil.Context(t), http.MethodPost, b.url+"/rest/api/2/issue/OPS-1/attachments", &form)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	request.Header.Set("Authorization", "Bearer "+key)
+	request.Header.Set("Content-Type", parts.FormDataContentType())
+	request.Header.Set("X-Atlassian-Token", "no-check")
+
+	if r := b.browser().do(request); r.status != http.StatusOK {
+		t.Fatalf("the agent's upload on the replica: %d %s", r.status, r.body)
+	}
+
+	if page := aliceA.get("/browse/OPS-1").body; !strings.Contains(page, "notes.txt") {
+		t.Errorf("the home doesn't have the agent's upload: %.3000s", mainOf(page))
+	}
+
 }
 
 // connectLocal has a site administrator on host make a federation token

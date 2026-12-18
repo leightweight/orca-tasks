@@ -312,6 +312,14 @@ func (f *Federation) fetchAttachment(ctx context.Context, row db.UnfetchedAttach
 	return f.Store.SetAttachmentFetched(ctx, row.ID)
 }
 
+// uploadObject is the object of an Add that uploads a file: the issue it
+// goes on, and the file's name and type. The request's body is the file.
+type uploadObject struct {
+	Number    int32  `json:"number"`
+	Name      string `json:"name"`
+	MediaType string `json:"mediaType"`
+}
+
 // AddAttachment uploads a file to a replica's home, then keeps it here too,
 // so the replica doesn't download it back.
 func (f *Federation) AddAttachment(ctx context.Context, project db.Project, actor int64, issue db.Issue, a db.InsertAttachmentParams,
@@ -342,16 +350,22 @@ func (f *Federation) AddAttachment(ctx context.Context, project db.Project, acto
 		return db.Attachment{}, errors.New("the upload changed while it was being sent")
 	}
 
-	query := url.Values{
-		"id":     {f.newID()},
-		"actor":  {f.UserActor(principal.Username)},
-		"number": {strconv.Itoa(int(issue.Number))},
-		"name":   {a.Filename},
-		"type":   {a.MimeType},
-		"since":  {strconv.FormatInt(project.LogSeq, 10)},
+	activity, err := f.newActivity(project, f.UserActor(principal.Username), "Add",
+		uploadObject{Number: issue.Number, Name: a.Filename, MediaType: a.MimeType})
+	if err != nil {
+		return db.Attachment{}, err
 	}
 
-	target := *project.HomeUrl + "/attachments?" + query.Encode()
+	activity.Since = project.LogSeq
+
+	encoded, err := json.Marshal(activity)
+	if err != nil {
+		return db.Attachment{}, err
+	}
+
+	// The body is the file, so the activity goes in the query, which the
+	// signature covers.
+	target := *project.HomeUrl + "/attachments?" + url.Values{"activity": {string(encoded)}}.Encode()
 
 	answer, err := f.post(ctx, project, target, data)
 	if err != nil {
@@ -436,7 +450,6 @@ func (f *Federation) receiveAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	query := r.URL.Query()
 
 	project, err := f.followedProject(ctx, peer, r.PathValue("id"))
 	if err != nil {
@@ -444,32 +457,36 @@ func (f *Federation) receiveAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	activityID, actor := query.Get("id"), query.Get("actor")
-	if !under(activityID, peer.BaseUrl) {
+	var (
+		a      Activity
+		upload uploadObject
+	)
+
+	if json.Unmarshal([]byte(r.URL.Query().Get("activity")), &a) != nil || a.Type != "Add" || json.Unmarshal(a.Object, &upload) != nil {
+		f.fail(w, r, badRequest("an upload names its activity"))
+		return
+	}
+
+	if !under(a.ID, peer.BaseUrl) {
 		f.fail(w, r, forbidden("an upload's ID must be on the server that sends it"))
 		return
 	}
 
-	_, membership, err := f.knownMember(ctx, peer, project, actor)
+	// Like any change, an agent's first upload introduces it.
+	_, membership, err := f.member(ctx, peer, project, a.Actor)
 	if err != nil {
 		f.fail(w, r, err)
 		return
 	}
 
-	number, err := strconv.ParseInt(query.Get("number"), 10, 32)
-	if err != nil {
-		f.fail(w, r, badRequest("an upload names its issue's number"))
-		return
-	}
+	answer := Answer{Type: "Accept", Object: a.ID}
 
-	answer := Answer{Type: "Accept", Object: activityID}
-
-	issue, err := f.issueByNumber(ctx, project, int32(number))
+	issue, err := f.issueByNumber(ctx, project, upload.Number)
 	if err == nil {
 		var saved db.Attachment
 
-		saved, err = f.Files.Save(store.WithOrigin(ctx, activityID), f.Store, membership.ID, issue, query.Get("name"),
-			bytes.NewReader(body), query.Get("type"), f.MaxUpload)
+		saved, err = f.Files.Save(store.WithOrigin(ctx, a.ID), f.Store, membership.ID, issue, upload.Name,
+			bytes.NewReader(body), upload.MediaType, f.MaxUpload)
 		if err == nil {
 			answer.Result = f.attachmentURL(saved.ID, nil)
 		}
@@ -485,12 +502,10 @@ func (f *Federation) receiveAttachment(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		answer = Answer{Type: "Reject", Object: activityID, Reason: err.Error()}
+		answer = Answer{Type: "Reject", Object: a.ID, Reason: err.Error()}
 	}
 
-	since, _ := strconv.ParseInt(query.Get("since"), 10, 64)
-
-	if answer.Entries, err = f.entries(ctx, f.Store.Queries, project.ID, since); err != nil {
+	if answer.Entries, err = f.entries(ctx, f.Store.Queries, project.ID, a.Since); err != nil {
 		f.fail(w, r, err)
 		return
 	}

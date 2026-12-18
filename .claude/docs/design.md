@@ -424,6 +424,7 @@ A replica downloads each file from its home's project with a signed request, at 
 It never fetches a URL the home sent, which could point anywhere.
 A download that fails waits ten minutes before the next try, so it doesn't hold up newer ones.
 An upload on a replica goes to the home first as a signed POST of the file's bytes, and the replica keeps its own copy of the file without downloading it back.
+Its `Add` activity, naming the uploader, the issue, and the file's name and type, goes in the query string, which the signature covers, and an agent's first upload introduces it like any other first change.
 
 ### Shares across servers
 
